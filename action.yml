@@ -1,0 +1,51 @@
+name: 'VerdictUI — Deterministic UI Verification'
+author: 'Vohux Inc.'
+description: 'Deterministic SwiftUI, AppKit & Web UI verification in GitHub Actions — zero pixel flake, cited node IDs'
+
+branding:
+  icon: 'check-circle'
+  color: 'yellow'
+
+inputs:
+  licence-key:
+    description: 'Optional VerdictUI licence key (activates an ephemeral 24-hour CI lease without consuming developer Mac slots; masked via ::add-mask::)'
+    required: false
+    default: ''
+  version:
+    description: 'VerdictUI CLI version to download and cache on macOS runners when verdictui is not already in PATH'
+    required: false
+    default: '1.4.0'
+  working-directory:
+    description: 'Directory in which to execute verdictui'
+    required: false
+    default: '.'
+  args:
+    description: 'Arguments passed to the verdictui CLI (e.g. "check", "verify --scenario Login", "web verify https://example.com")'
+    required: false
+    default: 'check'
+  fail-on-unavailable:
+    description: 'Fail the workflow step when verdictui exits 2 (UNAVAILABLE / infrastructure refusal) instead of only failing on exit 1 (UI FAIL)'
+    required: false
+    default: 'false'
+
+outputs:
+  exit-code:
+    description: 'Raw exit code returned by verdictui (0 = PASS, 1 = UI FAIL, 2 = UNAVAILABLE)'
+    value: ${{ steps.verdictui.outputs.exit-code }}
+  verdict:
+    description: 'Normalized three-valued verdict: PASS, FAIL, or UNAVAILABLE'
+    value: ${{ steps.verdictui.outputs.verdict }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Run VerdictUI Verification
+      id: verdictui
+      shell: bash
+      env:
+        INPUT_LICENCE_KEY: ${{ inputs.licence-key }}
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        INPUT_ARGS: ${{ inputs.args }}
+        INPUT_FAIL_ON_UNAVAILABLE: ${{ inputs.fail-on-unavailable }}
+      run: '"${GITHUB_ACTION_PATH}/scripts/run-verdictui.sh"'
