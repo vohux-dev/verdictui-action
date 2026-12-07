@@ -12,6 +12,7 @@ FAIL_ON_UNAVAILABLE="${INPUT_FAIL_ON_UNAVAILABLE:-false}"
 POST_PR_COMMENT="${INPUT_POST_PR_COMMENT:-false}"
 COMMENT_TITLE="${INPUT_COMMENT_TITLE:-VerdictUI Verification}"
 GH_TOKEN_INPUT="${INPUT_GITHUB_TOKEN:-}"
+AUTO_TRIAL="${INPUT_AUTO_TRIAL:-false}"
 RAW_KEY="${INPUT_LICENCE_KEY:-${INPUT_LICENSE_KEY:-}}"
 
 # Mask raw and trimmed licence keys immediately so they never leak in logs.
@@ -104,6 +105,12 @@ def clean_cell(val: object) -> str:
     text = str(val if val is not None else "").replace("\n", " ").replace("|", "\\|").strip()
     return text[:200] + ("…" if len(text) > 200 else "")
 
+def first_present(*vals: object) -> object:
+    for val in vals:
+        if val is not None and not isinstance(val, bool) and val != "":
+            return val
+    return None
+
 if isinstance(data, dict):
     if data.get("error") or data.get("detail"):
         err = clean_cell(data.get("error") or "")
@@ -135,9 +142,18 @@ if isinstance(data, dict):
                 or ("PASS" if item.get("passed") is True else ("FAIL" if item.get("passed") is False else verdict))
             )
             t_verdict = clean_cell(str(status_val).upper())
-            rules_checked = item.get("rulesChecked") or item.get("rules_checked") or item.get("ruleCount") or v_dict.get("rulesChecked") or "—"
+            rc_raw = first_present(
+                item.get("rulesChecked"),
+                item.get("rules_checked"),
+                item.get("ruleCount"),
+                v_dict.get("rulesChecked"),
+                v_dict.get("rules_checked"),
+                v_dict.get("ruleCount"),
+            )
+            rules_checked = clean_cell(rc_raw) if rc_raw is not None else "—"
             f_list = item.get("findings") if isinstance(item.get("findings"), list) else v_dict.get("findings")
-            f_count = len(f_list) if isinstance(f_list, list) else int(item.get("findingCount", 0) or 0)
+            fc_raw = first_present(item.get("findingCount"), item.get("finding_count"), v_dict.get("findingCount"))
+            f_count = len(f_list) if isinstance(f_list, list) else int(fc_raw if fc_raw is not None else 0)
             lines.append(f"| `{name}` (`{surface}`) | **{t_verdict}** | {rules_checked} | {f_count} |")
         lines.append("")
 
@@ -225,14 +241,27 @@ headers = {
     "Content-Type": "application/json",
 }
 marker = "<!-- verdictui-action-verdict -->"
-comments_url = f"{api_url}/repos/{repo}/issues/{pr_number}/comments?per_page=100"
 
 try:
-    req = urllib.request.Request(comments_url, headers=headers, method="GET")
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        comments = json.loads(resp.read().decode("utf-8"))
-    existing_id = next((c["id"] for c in comments if isinstance(c, dict) and marker in (c.get("body") or "")), None)
-    if existing_id:
+    existing_id = None
+    page = 1
+    max_pages = 20
+    while page <= max_pages:
+        comments_url = f"{api_url}/repos/{repo}/issues/{pr_number}/comments?per_page=100&page={page}"
+        req = urllib.request.Request(comments_url, headers=headers, method="GET")
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            comments = json.loads(resp.read().decode("utf-8"))
+        if not isinstance(comments, list) or not comments:
+            break
+        for c in comments:
+            if isinstance(c, dict) and marker in (c.get("body") or ""):
+                existing_id = c.get("id")
+                break
+        if existing_id is not None or len(comments) < 100:
+            break
+        page += 1
+
+    if existing_id is not None:
         patch_url = f"{api_url}/repos/{repo}/issues/comments/{existing_id}"
         req2 = urllib.request.Request(patch_url, data=json.dumps({"body": body}).encode("utf-8"), headers=headers, method="PATCH")
         with urllib.request.urlopen(req2, timeout=15):
@@ -367,7 +396,8 @@ fi
 
 CLI_VERSION="$(verdictui --version 2>/dev/null | head -n 1 || echo "$VERSION")"
 
-# Activate a 24-hour ephemeral CI lease when licence-key is supplied.
+# Activate a 24-hour ephemeral CI lease when licence-key is supplied,
+# or activate a 15-day no-card trial lease when auto-trial is enabled.
 if [ -n "$TRIMMED_KEY" ]; then
   export CI="${CI:-true}"
   export GITHUB_ACTIONS="${GITHUB_ACTIONS:-true}"
@@ -380,6 +410,18 @@ if [ -n "$TRIMMED_KEY" ]; then
     finish_unavailable "VerdictUI CI licence activation returned exit ${ACTIVATE_CODE}." "$CLI_VERSION" "$ACTIVATE_OUT"
   fi
   rm -f "$ACTIVATE_OUT"
+elif is_truthy "$AUTO_TRIAL"; then
+  export CI="${CI:-true}"
+  export GITHUB_ACTIONS="${GITHUB_ACTIONS:-true}"
+  TRIAL_OUT="$(mktemp "${TMPDIR:-/tmp}/verdictui-trial.XXXXXX")"
+  set +e
+  verdictui licence trial >"$TRIAL_OUT" 2>&1
+  TRIAL_CODE=$?
+  set -e
+  if [ "$TRIAL_CODE" -ne 0 ]; then
+    printf '::warning::VerdictUI auto-trial returned exit %s (requires VerdictUI >= 1.4.2); continuing.\n' "$TRIAL_CODE"
+  fi
+  rm -f "$TRIAL_OUT"
 fi
 
 if [ ! -d "$WORKDIR" ]; then

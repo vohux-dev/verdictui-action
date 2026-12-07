@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""End-to-end self-tests for scripts/run-verdictui.sh and action.yml."""
+
+from __future__ import annotations
+
+import json
+import os
+import socketserver
+import stat
+import subprocess
+import tempfile
+import threading
+import unittest
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts" / "run-verdictui.sh"
+ACTION_YML = ROOT / "action.yml"
+
+
+class _FastHTTPServer(HTTPServer):
+    allow_reuse_address = True
+
+    def server_bind(self) -> None:
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = str(host)
+        self.server_port = int(port)
+
+
+class VerdictUIActionTests(unittest.TestCase):
+    def _make_stub_env(self, tmp: Path, report: dict, log_path: Path) -> dict[str, str]:
+        bin_dir = tmp / "bin"
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        report_file = tmp / "report.json"
+        report_file.write_text(json.dumps(report), encoding="utf-8")
+
+        uname_stub = bin_dir / "uname"
+        uname_stub.write_text("#!/usr/bin/env bash\necho Darwin\n", encoding="utf-8")
+        uname_stub.chmod(0o755)
+
+        verdictui_stub = bin_dir / "verdictui"
+        verdictui_stub.write_text(
+            f"""#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\\n' "$*" >> "{log_path}"
+if [ "${{1:-}}" = "--version" ]; then
+  echo "1.4.2"
+  exit 0
+fi
+if [ "${{1:-}}" = "licence" ]; then
+  if [ "${{2:-}}" = "activate" ]; then
+    cat >/dev/null
+  fi
+  echo '{{"status":"active"}}'
+  exit 0
+fi
+cat "{report_file}"
+exit 0
+""",
+            encoding="utf-8",
+        )
+        verdictui_stub.chmod(stat.S_IRWXU)
+
+        env = dict(os.environ)
+        env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+        return env
+
+    def test_action_yml_exposes_auto_trial_and_bash_syntax_passes(self) -> None:
+        proc = subprocess.run(["bash", "-n", str(SCRIPT)], capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        yml = ACTION_YML.read_text(encoding="utf-8")
+        self.assertIn("auto-trial:", yml)
+        self.assertIn("INPUT_AUTO_TRIAL: ${{ inputs.auto-trial }}", yml)
+
+    def test_zero_rules_checked_renders_zero_not_em_dash(self) -> None:
+        with tempfile.TemporaryDirectory() as raw_tmp:
+            tmp = Path(raw_tmp)
+            log_path = tmp / "invocations.log"
+            summary_path = tmp / "step_summary.md"
+            output_path = tmp / "github_output.txt"
+            report = {
+                "targets": [
+                    {
+                        "name": "zero-rule-surface",
+                        "surface": "web",
+                        "status": "PASS",
+                        "rulesChecked": 0,
+                        "findings": [],
+                    },
+                    {
+                        "name": "nested-zero-surface",
+                        "surface": "swiftui",
+                        "verdict": {"status": "PASS", "rulesChecked": 0, "findings": []},
+                    },
+                    {
+                        "name": "unknown-rule-surface",
+                        "surface": "appkit",
+                        "status": "PASS",
+                        "findings": [],
+                    },
+                ]
+            }
+            env = self._make_stub_env(tmp, report, log_path)
+            env["GITHUB_STEP_SUMMARY"] = str(summary_path)
+            env["GITHUB_OUTPUT"] = str(output_path)
+            env["INPUT_WORKING_DIRECTORY"] = str(tmp)
+            env["INPUT_ARGS"] = "check"
+
+            proc = subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True, check=False)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+
+            md = summary_path.read_text(encoding="utf-8")
+            self.assertIn("| `zero-rule-surface` (`web`) | **PASS** | 0 | 0 |", md)
+            self.assertIn("| `nested-zero-surface` (`swiftui`) | **PASS** | 0 | 0 |", md)
+            self.assertIn("| `unknown-rule-surface` (`appkit`) | **PASS** | — | 0 |", md)
+
+    def test_sticky_pr_comment_paginates_beyond_first_100_comments(self) -> None:
+        state: dict[str, list] = {"gets": [], "patches": [], "posts": []}
+        pages = {
+            1: [{"id": i, "body": f"comment {i}"} for i in range(1, 101)],
+            2: [{"id": i, "body": f"comment {i}"} for i in range(101, 201)],
+            3: [
+                {"id": 201, "body": "comment 201"},
+                {"id": 202, "body": "<!-- verdictui-action-verdict -->\nold body"},
+            ],
+        }
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args: object) -> None:
+                return
+
+            def do_GET(self) -> None:  # noqa: N802
+                parsed = urllib.parse.urlparse(self.path)
+                qs = urllib.parse.parse_qs(parsed.query)
+                page = int(qs.get("page", ["1"])[0])
+                state["gets"].append((parsed.path, page))
+                payload = json.dumps(pages.get(page, [])).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def do_PATCH(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                state["patches"].append((self.path, body["body"]))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                state["posts"].append((self.path, body["body"]))
+                self.send_response(201)
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+        server = _FastHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as raw_tmp:
+                tmp = Path(raw_tmp)
+                log_path = tmp / "invocations.log"
+                event_path = tmp / "event.json"
+                event_path.write_text(json.dumps({"pull_request": {"number": 42}}), encoding="utf-8")
+
+                env = self._make_stub_env(tmp, {"targets": []}, log_path)
+                env["INPUT_WORKING_DIRECTORY"] = str(tmp)
+                env["INPUT_POST_PR_COMMENT"] = "true"
+                env["INPUT_GITHUB_TOKEN"] = "ghs_test_token"
+                env["INPUT_AUTO_TRIAL"] = "true"
+                env["GITHUB_EVENT_NAME"] = "pull_request"
+                env["GITHUB_EVENT_PATH"] = str(event_path)
+                env["GITHUB_REPOSITORY"] = "vohux-dev/verdictui-action"
+                env["GITHUB_API_URL"] = f"http://127.0.0.1:{server.server_port}"
+
+                proc = subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True, check=False)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+
+                self.assertEqual(
+                    [p for _, p in state["gets"]],
+                    [1, 2, 3],
+                    f"expected pagination through page 3, got {state['gets']}",
+                )
+                self.assertEqual(len(state["posts"]), 0)
+                self.assertEqual(len(state["patches"]), 1)
+                self.assertEqual(state["patches"][0][0], "/repos/vohux-dev/verdictui-action/issues/comments/202")
+                self.assertIn("<!-- verdictui-action-verdict -->", state["patches"][0][1])
+
+                invocations = log_path.read_text(encoding="utf-8").splitlines()
+                self.assertIn("licence trial", invocations)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()
