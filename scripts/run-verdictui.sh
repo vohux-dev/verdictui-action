@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="${INPUT_VERSION:-1.4.1}"
-WORKDIR="${INPUT_WORKING_DIRECTORY:-.}"
+VERSION="${INPUT_VERSION:-latest}"
+if [ -n "${INPUT_PROJECT:-}" ] && [ "${INPUT_WORKING_DIRECTORY:-.}" = "." ]; then
+  WORKDIR="$INPUT_PROJECT"
+else
+  WORKDIR="${INPUT_WORKING_DIRECTORY:-.}"
+fi
 ARGS="${INPUT_ARGS:-check}"
 FAIL_ON_UNAVAILABLE="${INPUT_FAIL_ON_UNAVAILABLE:-false}"
 POST_PR_COMMENT="${INPUT_POST_PR_COMMENT:-false}"
 COMMENT_TITLE="${INPUT_COMMENT_TITLE:-VerdictUI Verification}"
 GH_TOKEN_INPUT="${INPUT_GITHUB_TOKEN:-}"
-RAW_KEY="${INPUT_LICENCE_KEY:-}"
+RAW_KEY="${INPUT_LICENCE_KEY:-${INPUT_LICENSE_KEY:-}}"
 
 # Mask raw and trimmed licence keys immediately so they never leak in logs.
 if [ -n "$RAW_KEY" ]; then
@@ -122,9 +126,17 @@ if isinstance(data, dict):
                 continue
             name = clean_cell(item.get("name") or item.get("id") or item.get("scenario") or item.get("target") or "target")
             surface = clean_cell(item.get("surface") or item.get("kind") or "ui")
-            t_verdict = clean_cell(item.get("verdict") or ("PASS" if item.get("passed") is True else ("FAIL" if item.get("passed") is False else verdict)))
-            rules_checked = item.get("rulesChecked") or item.get("rules_checked") or item.get("ruleCount") or "—"
-            f_list = item.get("findings")
+            raw_v = item.get("verdict")
+            v_dict = raw_v if isinstance(raw_v, dict) else {}
+            status_val = (
+                item.get("status")
+                or (v_dict.get("status") if v_dict else None)
+                or (raw_v if isinstance(raw_v, str) else None)
+                or ("PASS" if item.get("passed") is True else ("FAIL" if item.get("passed") is False else verdict))
+            )
+            t_verdict = clean_cell(str(status_val).upper())
+            rules_checked = item.get("rulesChecked") or item.get("rules_checked") or item.get("ruleCount") or v_dict.get("rulesChecked") or "—"
+            f_list = item.get("findings") if isinstance(item.get("findings"), list) else v_dict.get("findings")
             f_count = len(f_list) if isinstance(f_list, list) else int(item.get("findingCount", 0) or 0)
             lines.append(f"| `{name}` (`{surface}`) | **{t_verdict}** | {rules_checked} | {f_count} |")
         lines.append("")
@@ -134,8 +146,12 @@ if isinstance(data, dict):
         findings.extend(data["findings"])
     if isinstance(targets, list):
         for item in targets:
-            if isinstance(item, dict) and isinstance(item.get("findings"), list):
-                for f in item["findings"]:
+            if not isinstance(item, dict):
+                continue
+            raw_v = item.get("verdict")
+            item_findings = item.get("findings") if isinstance(item.get("findings"), list) else (raw_v.get("findings") if isinstance(raw_v, dict) else None)
+            if isinstance(item_findings, list):
+                for f in item_findings:
                     if isinstance(f, dict):
                         enriched = dict(f)
                         enriched.setdefault("_target", item.get("name") or item.get("id") or "")
@@ -255,6 +271,15 @@ if [ "$(uname -s)" != "Darwin" ]; then
   finish_unavailable "VerdictUI requires a macOS GitHub Actions runner (e.g. runs-on: macos-15); current OS is $(uname -s)."
 fi
 
+if [ "$VERSION" = "latest" ]; then
+  RESOLVED_VERSION="$(/usr/bin/curl -fsSL "https://downloads.vohux.com/verdictui/latest.json" 2>/dev/null | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])' 2>/dev/null || true)"
+  if [ -n "$RESOLVED_VERSION" ]; then
+    VERSION="$RESOLVED_VERSION"
+  else
+    VERSION="1.4.1"
+  fi
+fi
+
 if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$'; then
   printf '::error::Invalid VerdictUI version string: %s\n' "$VERSION"
   exit 2
@@ -348,7 +373,7 @@ if [ -n "$TRIMMED_KEY" ]; then
   export GITHUB_ACTIONS="${GITHUB_ACTIONS:-true}"
   ACTIVATE_OUT="$(mktemp "${TMPDIR:-/tmp}/verdictui-activate.XXXXXX")"
   set +e
-  verdictui licence activate "$TRIMMED_KEY" >"$ACTIVATE_OUT"
+  printf '%s\n' "$TRIMMED_KEY" | verdictui licence activate - >"$ACTIVATE_OUT"
   ACTIVATE_CODE=$?
   set -e
   if [ "$ACTIVATE_CODE" -ne 0 ]; then

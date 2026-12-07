@@ -11,14 +11,22 @@ inputs:
     description: 'Optional VerdictUI licence key (activates an ephemeral 24-hour CI lease without consuming developer Mac slots; masked via ::add-mask::)'
     required: false
     default: ''
-  version:
-    description: 'VerdictUI CLI version to download and cache on macOS runners when verdictui is not already in PATH'
+  license-key:
+    description: 'US-spelling alias for licence-key'
     required: false
-    default: '1.4.1'
+    default: ''
+  version:
+    description: 'VerdictUI CLI version to download and cache on macOS runners (default "latest" resolves from downloads.vohux.com/verdictui/latest.json)'
+    required: false
+    default: 'latest'
   working-directory:
     description: 'Directory in which to execute verdictui'
     required: false
     default: '.'
+  project:
+    description: 'Alias for working-directory'
+    required: false
+    default: ''
   args:
     description: 'Arguments passed to the verdictui CLI (e.g. "check", "verify --scenario Login", "web verify https://example.com")'
     required: false
@@ -56,8 +64,10 @@ runs:
       shell: bash
       env:
         INPUT_LICENCE_KEY: ${{ inputs.licence-key }}
+        INPUT_LICENSE_KEY: ${{ inputs.license-key }}
         INPUT_VERSION: ${{ inputs.version }}
         INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        INPUT_PROJECT: ${{ inputs.project }}
         INPUT_ARGS: ${{ inputs.args }}
         INPUT_FAIL_ON_UNAVAILABLE: ${{ inputs.fail-on-unavailable }}
         INPUT_POST_PR_COMMENT: ${{ inputs.post-pr-comment }}
