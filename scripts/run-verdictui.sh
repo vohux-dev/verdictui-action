@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="${INPUT_VERSION:-1.4.0}"
+VERSION="${INPUT_VERSION:-1.4.1}"
 WORKDIR="${INPUT_WORKING_DIRECTORY:-.}"
 ARGS="${INPUT_ARGS:-check}"
 FAIL_ON_UNAVAILABLE="${INPUT_FAIL_ON_UNAVAILABLE:-false}"
+POST_PR_COMMENT="${INPUT_POST_PR_COMMENT:-false}"
+COMMENT_TITLE="${INPUT_COMMENT_TITLE:-VerdictUI Verification}"
+GH_TOKEN_INPUT="${INPUT_GITHUB_TOKEN:-}"
 RAW_KEY="${INPUT_LICENCE_KEY:-}"
 
 # Mask raw and trimmed licence keys immediately so they never leak in logs.
@@ -41,7 +44,8 @@ write_summary() {
   local json_file="$4"
   local note="${5:-}"
 
-  [ -n "${GITHUB_STEP_SUMMARY:-}" ] || return 0
+  local md_file
+  md_file="$(mktemp "${TMPDIR:-/tmp}/verdictui-md.XXXXXX")"
 
   SUMMARY_VERDICT="$verdict" \
   SUMMARY_EXIT_CODE="$code" \
@@ -50,7 +54,8 @@ write_summary() {
   SUMMARY_WORKDIR="$WORKDIR" \
   SUMMARY_JSON_FILE="$json_file" \
   SUMMARY_NOTE="$note" \
-  /usr/bin/python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+  SUMMARY_TITLE="$COMMENT_TITLE" \
+  /usr/bin/python3 - <<'PY' > "$md_file"
 import json
 import os
 
@@ -61,10 +66,12 @@ args = os.environ["SUMMARY_ARGS"]
 workdir = os.environ["SUMMARY_WORKDIR"]
 json_file = os.environ["SUMMARY_JSON_FILE"]
 note = os.environ.get("SUMMARY_NOTE", "").strip()
+title = os.environ.get("SUMMARY_TITLE", "VerdictUI Verification").strip() or "VerdictUI Verification"
 
 icon = {"PASS": "✅", "FAIL": "❌", "UNAVAILABLE": "⚠️"}.get(verdict, "ℹ️")
 lines = [
-    f"### {icon} VerdictUI Verification — `{verdict}`",
+    "<!-- verdictui-action-verdict -->",
+    f"### {icon} {title} — `{verdict}`",
     "",
     "| Field | Value |",
     "| :--- | :--- |",
@@ -107,8 +114,8 @@ if isinstance(data, dict):
         lines.extend([
             "#### Target Verdicts",
             "",
-            "| Target | Surface | Verdict | Findings |",
-            "| :--- | :--- | :--- | ---: |",
+            "| Surface | Status | Rules Checked | Findings |",
+            "| :--- | :--- | ---: | ---: |",
         ])
         for item in targets[:25]:
             if not isinstance(item, dict):
@@ -116,9 +123,10 @@ if isinstance(data, dict):
             name = clean_cell(item.get("name") or item.get("id") or item.get("scenario") or item.get("target") or "target")
             surface = clean_cell(item.get("surface") or item.get("kind") or "ui")
             t_verdict = clean_cell(item.get("verdict") or ("PASS" if item.get("passed") is True else ("FAIL" if item.get("passed") is False else verdict)))
+            rules_checked = item.get("rulesChecked") or item.get("rules_checked") or item.get("ruleCount") or "—"
             f_list = item.get("findings")
             f_count = len(f_list) if isinstance(f_list, list) else int(item.get("findingCount", 0) or 0)
-            lines.append(f"| `{name}` | `{surface}` | **{t_verdict}** | {f_count} |")
+            lines.append(f"| `{name}` (`{surface}`) | **{t_verdict}** | {rules_checked} | {f_count} |")
         lines.append("")
 
     findings = []
@@ -151,12 +159,81 @@ if isinstance(data, dict):
 
 lines.extend([
     "---",
-    "[![Verified by VerdictUI](https://img.shields.io/badge/Verified_by-VerdictUI-C9A84C?style=flat-square)](https://vohux.com/verdictui) — Deterministic SwiftUI, AppKit & Web UI verification by [Vohux Inc.](https://vohux.com/verdictui)",
+    "*Verified by [VerdictUI](https://vohux.com/verdictui) — deterministic SwiftUI, AppKit & Web UI verification*",
     "",
 ])
 
 print("\n".join(lines))
 PY
+
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    cat "$md_file" >> "$GITHUB_STEP_SUMMARY"
+  fi
+
+  if is_truthy "$POST_PR_COMMENT"; then
+    COMMENT_MD_FILE="$md_file" \
+    COMMENT_GH_TOKEN="$GH_TOKEN_INPUT" \
+    /usr/bin/python3 - <<'PY'
+import json
+import os
+import urllib.error
+import urllib.request
+
+token = os.environ.get("COMMENT_GH_TOKEN", "").strip()
+event_name = os.environ.get("GITHUB_EVENT_NAME", "")
+event_path = os.environ.get("GITHUB_EVENT_PATH", "")
+repo = os.environ.get("GITHUB_REPOSITORY", "")
+api_url = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
+md_path = os.environ["COMMENT_MD_FILE"]
+
+if not token or not repo or event_name not in ("pull_request", "pull_request_target") or not os.path.isfile(event_path):
+    raise SystemExit(0)
+
+try:
+    with open(event_path, "r", encoding="utf-8") as fh:
+        ev = json.load(fh)
+    pr_number = (ev.get("pull_request") or {}).get("number") or ev.get("number")
+    if not pr_number:
+        raise SystemExit(0)
+    with open(md_path, "r", encoding="utf-8") as fh:
+        body = fh.read()
+except Exception as exc:
+    print(f"::warning::VerdictUI PR comment preparation skipped: {exc}")
+    raise SystemExit(0)
+
+headers = {
+    "Authorization": f"Bearer {token}",
+    "Accept": "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+    "User-Agent": "vohux-dev-verdictui-action",
+    "Content-Type": "application/json",
+}
+marker = "<!-- verdictui-action-verdict -->"
+comments_url = f"{api_url}/repos/{repo}/issues/{pr_number}/comments?per_page=100"
+
+try:
+    req = urllib.request.Request(comments_url, headers=headers, method="GET")
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        comments = json.loads(resp.read().decode("utf-8"))
+    existing_id = next((c["id"] for c in comments if isinstance(c, dict) and marker in (c.get("body") or "")), None)
+    if existing_id:
+        patch_url = f"{api_url}/repos/{repo}/issues/comments/{existing_id}"
+        req2 = urllib.request.Request(patch_url, data=json.dumps({"body": body}).encode("utf-8"), headers=headers, method="PATCH")
+        with urllib.request.urlopen(req2, timeout=15):
+            pass
+    else:
+        post_url = f"{api_url}/repos/{repo}/issues/{pr_number}/comments"
+        req2 = urllib.request.Request(post_url, data=json.dumps({"body": body}).encode("utf-8"), headers=headers, method="POST")
+        with urllib.request.urlopen(req2, timeout=15):
+            pass
+except urllib.error.HTTPError as exc:
+    print(f"::warning::VerdictUI sticky PR comment skipped (HTTP {exc.code}; likely read-only fork token).")
+except Exception as exc:
+    print(f"::warning::VerdictUI sticky PR comment failed cleanly: {exc}")
+PY
+  fi
+
+  rm -f "$md_file"
 }
 
 finish_unavailable() {
