@@ -15,6 +15,10 @@ inputs:
     description: 'US-spelling alias for licence-key'
     required: false
     default: ''
+  auto-trial:
+    description: 'Automatically activate a 15-day no-card VerdictUI trial lease when license-key is unset (requires VerdictUI >= 1.4.2)'
+    required: false
+    default: 'false'
   version:
     description: 'VerdictUI CLI version to download and cache on macOS runners (default "latest" resolves from downloads.vohux.com/verdictui/latest.json)'
     required: false
@@ -65,6 +69,7 @@ runs:
       env:
         INPUT_LICENCE_KEY: ${{ inputs.licence-key }}
         INPUT_LICENSE_KEY: ${{ inputs.license-key }}
+        INPUT_AUTO_TRIAL: ${{ inputs.auto-trial }}
         INPUT_VERSION: ${{ inputs.version }}
         INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
         INPUT_PROJECT: ${{ inputs.project }}
