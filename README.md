@@ -62,6 +62,11 @@ Show contributors and users that every pull request passes deterministic geometr
 | `version` | No | `"latest"` | VerdictUI Universal macOS CLI version downloaded from `downloads.vohux.com`, Apple-codesign verified (`TeamIdentifier=P6R899T379`), and cached in `$RUNNER_TOOL_CACHE` when `verdictui` is not already in `PATH`. |
 | `working-directory` | No | `"."` | Directory in which `verdictui` runs (useful for monorepos). |
 | `args` | No | `"check"` | CLI subcommand and flags passed to `verdictui` (e.g. `check`, `verify --scenario Checkout`, `sweep --scenario Onboarding`, or `web verify https://staging.example.com`). |
+| `format` | No | `""` | Optional `verdictui check` output format (`json`, `sarif`, `junit`, `github`, or `markdown`; requires VerdictUI `>= 1.4.2`). |
+| `filter` | No | `""` | Run only declared checks whose name contains this substring (`verdictui check --filter`; requires VerdictUI `>= 1.4.2`). |
+| `sarif-file` | No | `""` | Write a SARIF 2.1.0 report to this path while keeping JSON on stdout for step summaries and sticky PR comments (pair with `github/codeql-action/upload-sarif@v3`). |
+| `junit-file` | No | `""` | Write a JUnit XML report to this path while keeping JSON on stdout for summaries/PR comments. |
+| `output-file` | No | `""` | Write the report selected by `format` to this path while keeping JSON on stdout. |
 | `fail-on-unavailable` | No | `"false"` | When `"true"`, exits nonzero if `verdictui` returns `2` (`UNAVAILABLE` — e.g. missing target binary or unreachable staging URL). When `"false"` (default), only real UI defects (`exit 1`) fail the check. |
 | `post-pr-comment` | No | `"false"` | When `"true"` on `pull_request` events, posts or updates a sticky PR verdict comment (`Surface \| Status \| Rules Checked \| Findings`). |
 | `github-token` | No | `${{ github.token }}` | GitHub token used to upsert the sticky PR verdict comment when `post-pr-comment` is `"true"`. |
@@ -91,6 +96,9 @@ steps:
 | :--- | :--- | :--- |
 | `exit-code` | `0`, `1`, `2` | Raw process exit code from `verdictui`. |
 | `verdict` | `PASS`, `FAIL`, `UNAVAILABLE` | Three-valued semantic verdict (`0` = `PASS`, `1` = `FAIL`, `2` = `UNAVAILABLE`). |
+| `sarif-file` | path | Path to the generated SARIF 2.1.0 file when `sarif-file` is configured. |
+| `junit-file` | path | Path to the generated JUnit XML file when `junit-file` is configured. |
+| `output-file` | path | Path to the generated report file when `output-file` is configured. |
 
 ### Three-Valued Exit Semantics
 
@@ -103,6 +111,28 @@ VerdictUI never conflates infrastructure faults with product UI regressions:
 ---
 
 ## Advanced Examples
+
+### GitHub Code Scanning (SARIF 2.1.0), JUnit & Scoped PR Filters (`v1.2.0+`)
+Generate `.verdictui/checks.json` and a starter workflow in any repo with `verdictui init --ci`, then upload SARIF findings directly to the GitHub **Security** tab:
+
+```yaml
+- name: Verify UI & Emit SARIF
+  id: ui
+  uses: vohux-dev/verdictui-action@v1
+  with:
+    auto-trial: 'true'
+    filter: dashboard
+    sarif-file: verdictui.sarif
+    post-pr-comment: 'true'
+
+- name: Upload SARIF to GitHub Code Scanning
+  if: always() && steps.ui.outputs.sarif-file != ''
+  uses: github/codeql-action/upload-sarif@v3
+  with:
+    sarif_file: ${{ steps.ui.outputs.sarif-file }}
+```
+
+Or emit JUnit XML (`junit-file: verdictui-junit.xml`) for CI test reporters without duplicating checks.
 
 ### Verify a Specific SwiftUI Scenario Across Dynamic Type & Dark Mode
 ```yaml

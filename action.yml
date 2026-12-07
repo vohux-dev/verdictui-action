@@ -35,6 +35,26 @@ inputs:
     description: 'Arguments passed to the verdictui CLI (e.g. "check", "verify --scenario Login", "web verify https://example.com")'
     required: false
     default: 'check'
+  format:
+    description: 'Output format for verdictui check: json, sarif, junit, github, or markdown (requires VerdictUI >= 1.4.2)'
+    required: false
+    default: ''
+  filter:
+    description: 'Run only declared checks whose name contains this substring (for verdictui check, requires VerdictUI >= 1.4.2)'
+    required: false
+    default: ''
+  sarif-file:
+    description: 'Write a SARIF 2.1.0 report to this path (for GitHub Code Scanning upload-sarif; keeps JSON on stdout for summaries/PR comments)'
+    required: false
+    default: ''
+  junit-file:
+    description: 'Write a JUnit XML report to this path (keeps JSON on stdout for summaries/PR comments)'
+    required: false
+    default: ''
+  output-file:
+    description: 'Write the formatted report to this path while keeping JSON on stdout'
+    required: false
+    default: ''
   fail-on-unavailable:
     description: 'Fail the workflow step when verdictui exits 2 (UNAVAILABLE / infrastructure refusal) instead of only failing on exit 1 (UI FAIL)'
     required: false
@@ -59,6 +79,15 @@ outputs:
   verdict:
     description: 'Normalized three-valued verdict: PASS, FAIL, or UNAVAILABLE'
     value: ${{ steps.verdictui.outputs.verdict }}
+  sarif-file:
+    description: 'Path to the generated SARIF 2.1.0 report when sarif-file is configured'
+    value: ${{ steps.verdictui.outputs.sarif-file }}
+  junit-file:
+    description: 'Path to the generated JUnit XML report when junit-file is configured'
+    value: ${{ steps.verdictui.outputs.junit-file }}
+  output-file:
+    description: 'Path to the generated report file when output-file is configured'
+    value: ${{ steps.verdictui.outputs.output-file }}
 
 runs:
   using: 'composite'
@@ -74,6 +103,11 @@ runs:
         INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
         INPUT_PROJECT: ${{ inputs.project }}
         INPUT_ARGS: ${{ inputs.args }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_FILTER: ${{ inputs.filter }}
+        INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+        INPUT_JUNIT_FILE: ${{ inputs.junit-file }}
+        INPUT_OUTPUT_FILE: ${{ inputs.output-file }}
         INPUT_FAIL_ON_UNAVAILABLE: ${{ inputs.fail-on-unavailable }}
         INPUT_POST_PR_COMMENT: ${{ inputs.post-pr-comment }}
         INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}

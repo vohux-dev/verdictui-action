@@ -8,6 +8,11 @@ else
   WORKDIR="${INPUT_WORKING_DIRECTORY:-.}"
 fi
 ARGS="${INPUT_ARGS:-check}"
+FORMAT_INPUT="${INPUT_FORMAT:-}"
+FILTER_INPUT="${INPUT_FILTER:-}"
+SARIF_FILE_INPUT="${INPUT_SARIF_FILE:-}"
+JUNIT_FILE_INPUT="${INPUT_JUNIT_FILE:-}"
+OUTPUT_FILE_INPUT="${INPUT_OUTPUT_FILE:-}"
 FAIL_ON_UNAVAILABLE="${INPUT_FAIL_ON_UNAVAILABLE:-false}"
 POST_PR_COMMENT="${INPUT_POST_PR_COMMENT:-false}"
 COMMENT_TITLE="${INPUT_COMMENT_TITLE:-VerdictUI Verification}"
@@ -34,10 +39,22 @@ is_truthy() {
 write_outputs() {
   local code="$1"
   local verdict="$2"
+  local sarif_out="${3:-}"
+  local junit_out="${4:-}"
+  local file_out="${5:-}"
   if [ -n "${GITHUB_OUTPUT:-}" ]; then
     {
       printf 'exit-code=%s\n' "$code"
       printf 'verdict=%s\n' "$verdict"
+      if [ -n "$sarif_out" ]; then
+        printf 'sarif-file=%s\n' "$sarif_out"
+      fi
+      if [ -n "$junit_out" ]; then
+        printf 'junit-file=%s\n' "$junit_out"
+      fi
+      if [ -n "$file_out" ]; then
+        printf 'output-file=%s\n' "$file_out"
+      fi
     } >> "$GITHUB_OUTPUT"
   fi
 }
@@ -305,7 +322,7 @@ if [ "$VERSION" = "latest" ]; then
   if [ -n "$RESOLVED_VERSION" ]; then
     VERSION="$RESOLVED_VERSION"
   else
-    VERSION="1.4.1"
+    VERSION="1.4.2"
   fi
 fi
 
@@ -428,11 +445,52 @@ if [ ! -d "$WORKDIR" ]; then
   finish_unavailable "Working directory '${WORKDIR}' does not exist." "$CLI_VERSION"
 fi
 
+REPORT_TARGET_COUNT=0
+[ -n "$SARIF_FILE_INPUT" ] && REPORT_TARGET_COUNT=$((REPORT_TARGET_COUNT + 1))
+[ -n "$JUNIT_FILE_INPUT" ] && REPORT_TARGET_COUNT=$((REPORT_TARGET_COUNT + 1))
+[ -n "$OUTPUT_FILE_INPUT" ] && REPORT_TARGET_COUNT=$((REPORT_TARGET_COUNT + 1))
+if [ "$REPORT_TARGET_COUNT" -gt 1 ]; then
+  finish_unavailable "Inputs 'sarif-file', 'junit-file', and 'output-file' are mutually exclusive; set at most one." "$CLI_VERSION"
+fi
+
+if [ -n "$FORMAT_INPUT" ]; then
+  case "$FORMAT_INPUT" in
+    json|sarif|junit|github|markdown) ;;
+    *)
+      finish_unavailable "Invalid format '${FORMAT_INPUT}'; expected one of json, sarif, junit, github, or markdown." "$CLI_VERSION"
+      ;;
+  esac
+fi
+
+resolve_report_path() {
+  local rel="$1"
+  if [ -z "$rel" ]; then
+    return 0
+  fi
+  if [ "$WORKDIR" = "." ] || [ "${rel#/}" != "$rel" ]; then
+    printf '%s\n' "$rel"
+  else
+    printf '%s/%s\n' "${WORKDIR%/}" "$rel"
+  fi
+}
+
+EMIT_SARIF_FILE="$(resolve_report_path "$SARIF_FILE_INPUT")"
+EMIT_JUNIT_FILE="$(resolve_report_path "$JUNIT_FILE_INPUT")"
+EMIT_OUTPUT_FILE="$(resolve_report_path "$OUTPUT_FILE_INPUT")"
+
 JSON_OUT="$(mktemp "${TMPDIR:-/tmp}/verdictui-out.XXXXXX")"
 trap 'rm -f "$JSON_OUT"' EXIT INT TERM
 
 set +e
-RUN_ARGS="$ARGS" RUN_WORKDIR="$WORKDIR" RUN_JSON_OUT="$JSON_OUT" /usr/bin/python3 - <<'PY'
+RUN_ARGS="$ARGS" \
+RUN_WORKDIR="$WORKDIR" \
+RUN_JSON_OUT="$JSON_OUT" \
+RUN_FORMAT="$FORMAT_INPUT" \
+RUN_FILTER="$FILTER_INPUT" \
+RUN_SARIF_FILE="$SARIF_FILE_INPUT" \
+RUN_JUNIT_FILE="$JUNIT_FILE_INPUT" \
+RUN_OUTPUT_FILE="$OUTPUT_FILE_INPUT" \
+/usr/bin/python3 - <<'PY'
 import os
 import shlex
 import subprocess
@@ -441,6 +499,35 @@ import sys
 args = shlex.split(os.environ["RUN_ARGS"])
 workdir = os.environ["RUN_WORKDIR"]
 json_out = os.environ["RUN_JSON_OUT"]
+fmt = os.environ.get("RUN_FORMAT", "").strip()
+flt = os.environ.get("RUN_FILTER", "").strip()
+sarif_file = os.environ.get("RUN_SARIF_FILE", "").strip()
+junit_file = os.environ.get("RUN_JUNIT_FILE", "").strip()
+output_file = os.environ.get("RUN_OUTPUT_FILE", "").strip()
+
+if not args:
+    args = ["check"]
+
+def has_flag(flag: str) -> bool:
+    return flag in args or any(a.startswith(f"{flag}=") for a in args)
+
+if args[0] == "check":
+    if flt and not has_flag("--filter"):
+        args.extend(["--filter", flt])
+    if sarif_file and not has_flag("--output"):
+        if not has_flag("--format"):
+            args.extend(["--format", "sarif"])
+        args.extend(["--output", sarif_file])
+    elif junit_file and not has_flag("--output"):
+        if not has_flag("--format"):
+            args.extend(["--format", "junit"])
+        args.extend(["--output", junit_file])
+    elif output_file and not has_flag("--output"):
+        if fmt and fmt != "json" and not has_flag("--format"):
+            args.extend(["--format", fmt])
+        args.extend(["--output", output_file])
+    elif fmt and fmt != "json" and not has_flag("--format"):
+        args.extend(["--format", fmt])
 
 proc = subprocess.run(
     ["verdictui", *args],
@@ -472,7 +559,7 @@ case "$EXIT_CODE" in
     ;;
 esac
 
-write_outputs "$EXIT_CODE" "$VERDICT"
+write_outputs "$EXIT_CODE" "$VERDICT" "$EMIT_SARIF_FILE" "$EMIT_JUNIT_FILE" "$EMIT_OUTPUT_FILE"
 write_summary "$VERDICT" "$EXIT_CODE" "$CLI_VERSION" "$JSON_OUT"
 
 if [ "$VERDICT" = "PASS" ]; then

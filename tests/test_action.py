@@ -69,7 +69,9 @@ exit 0
         return env
 
     def test_action_yml_exposes_auto_trial_and_bash_syntax_passes(self) -> None:
-        proc = subprocess.run(["bash", "-n", str(SCRIPT)], capture_output=True, text=True, check=False)
+        proc = subprocess.run(
+            ["bash", "-n", str(SCRIPT)], capture_output=True, text=True, check=False
+        )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         yml = ACTION_YML.read_text(encoding="utf-8")
         self.assertIn("auto-trial:", yml)
@@ -93,7 +95,11 @@ exit 0
                     {
                         "name": "nested-zero-surface",
                         "surface": "swiftui",
-                        "verdict": {"status": "PASS", "rulesChecked": 0, "findings": []},
+                        "verdict": {
+                            "status": "PASS",
+                            "rulesChecked": 0,
+                            "findings": [],
+                        },
                     },
                     {
                         "name": "unknown-rule-surface",
@@ -109,13 +115,23 @@ exit 0
             env["INPUT_WORKING_DIRECTORY"] = str(tmp)
             env["INPUT_ARGS"] = "check"
 
-            proc = subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True, check=False)
+            proc = subprocess.run(
+                ["bash", str(SCRIPT)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
             self.assertEqual(proc.returncode, 0, proc.stderr)
 
             md = summary_path.read_text(encoding="utf-8")
             self.assertIn("| `zero-rule-surface` (`web`) | **PASS** | 0 | 0 |", md)
-            self.assertIn("| `nested-zero-surface` (`swiftui`) | **PASS** | 0 | 0 |", md)
-            self.assertIn("| `unknown-rule-surface` (`appkit`) | **PASS** | — | 0 |", md)
+            self.assertIn(
+                "| `nested-zero-surface` (`swiftui`) | **PASS** | 0 | 0 |", md
+            )
+            self.assertIn(
+                "| `unknown-rule-surface` (`appkit`) | **PASS** | — | 0 |", md
+            )
 
     def test_sticky_pr_comment_paginates_beyond_first_100_comments(self) -> None:
         state: dict[str, list] = {"gets": [], "patches": [], "posts": []}
@@ -167,7 +183,9 @@ exit 0
                 tmp = Path(raw_tmp)
                 log_path = tmp / "invocations.log"
                 event_path = tmp / "event.json"
-                event_path.write_text(json.dumps({"pull_request": {"number": 42}}), encoding="utf-8")
+                event_path.write_text(
+                    json.dumps({"pull_request": {"number": 42}}), encoding="utf-8"
+                )
 
                 env = self._make_stub_env(tmp, {"targets": []}, log_path)
                 env["INPUT_WORKING_DIRECTORY"] = str(tmp)
@@ -179,7 +197,13 @@ exit 0
                 env["GITHUB_REPOSITORY"] = "vohux-dev/verdictui-action"
                 env["GITHUB_API_URL"] = f"http://127.0.0.1:{server.server_port}"
 
-                proc = subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True, check=False)
+                proc = subprocess.run(
+                    ["bash", str(SCRIPT)],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
                 self.assertEqual(proc.returncode, 0, proc.stderr)
 
                 self.assertEqual(
@@ -189,14 +213,101 @@ exit 0
                 )
                 self.assertEqual(len(state["posts"]), 0)
                 self.assertEqual(len(state["patches"]), 1)
-                self.assertEqual(state["patches"][0][0], "/repos/vohux-dev/verdictui-action/issues/comments/202")
-                self.assertIn("<!-- verdictui-action-verdict -->", state["patches"][0][1])
+                self.assertEqual(
+                    state["patches"][0][0],
+                    "/repos/vohux-dev/verdictui-action/issues/comments/202",
+                )
+                self.assertIn(
+                    "<!-- verdictui-action-verdict -->", state["patches"][0][1]
+                )
 
                 invocations = log_path.read_text(encoding="utf-8").splitlines()
                 self.assertIn("licence trial", invocations)
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_sarif_file_filter_and_outputs(self) -> None:
+        with tempfile.TemporaryDirectory() as raw_tmp:
+            tmp = Path(raw_tmp)
+            app_dir = tmp / "apps" / "macos"
+            app_dir.mkdir(parents=True)
+            log_path = tmp / "invocations.log"
+            output_path = tmp / "github_output.txt"
+            summary_path = tmp / "step_summary.md"
+
+            env = self._make_stub_env(tmp, {"status": "pass", "checks": []}, log_path)
+            env["GITHUB_OUTPUT"] = str(output_path)
+            env["GITHUB_STEP_SUMMARY"] = str(summary_path)
+            env["INPUT_WORKING_DIRECTORY"] = str(app_dir)
+            env["INPUT_ARGS"] = "check"
+            env["INPUT_FILTER"] = "dashboard"
+            env["INPUT_SARIF_FILE"] = "verdictui.sarif"
+
+            proc = subprocess.run(
+                ["bash", str(SCRIPT)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            invocations = log_path.read_text(encoding="utf-8").splitlines()
+            self.assertIn(
+                "check --filter dashboard --format sarif --output verdictui.sarif",
+                invocations,
+            )
+            outputs = output_path.read_text(encoding="utf-8")
+            self.assertIn("verdict=PASS\n", outputs)
+            self.assertIn(f"sarif-file={app_dir}/verdictui.sarif\n", outputs)
+
+    def test_junit_file_and_mutually_exclusive_report_outputs(self) -> None:
+        with tempfile.TemporaryDirectory() as raw_tmp:
+            tmp = Path(raw_tmp)
+            log_path = tmp / "invocations.log"
+            output_path = tmp / "github_output.txt"
+            env = self._make_stub_env(tmp, {"status": "pass", "checks": []}, log_path)
+            env["GITHUB_OUTPUT"] = str(output_path)
+            env["INPUT_WORKING_DIRECTORY"] = str(tmp)
+            env["INPUT_ARGS"] = "check"
+            env["INPUT_JUNIT_FILE"] = "verdictui-junit.xml"
+
+            proc = subprocess.run(
+                ["bash", str(SCRIPT)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            invocations = log_path.read_text(encoding="utf-8").splitlines()
+            self.assertIn(
+                "check --format junit --output verdictui-junit.xml", invocations
+            )
+            self.assertIn(
+                f"junit-file={tmp}/verdictui-junit.xml\n",
+                output_path.read_text(encoding="utf-8"),
+            )
+
+            env["INPUT_SARIF_FILE"] = "verdictui.sarif"
+            env["INPUT_FAIL_ON_UNAVAILABLE"] = "true"
+            proc_bad = subprocess.run(
+                ["bash", str(SCRIPT)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_bad.returncode, 2)
+
+    def test_action_yml_exposes_sarif_junit_filter_format_and_output(self) -> None:
+        yml = ACTION_YML.read_text(encoding="utf-8")
+        for key in ("format:", "filter:", "sarif-file:", "junit-file:", "output-file:"):
+            self.assertIn(key, yml)
+        proc = subprocess.run(
+            ["bash", "-n", str(SCRIPT)], capture_output=True, text=True, check=False
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
 
 
 if __name__ == "__main__":
