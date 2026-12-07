@@ -14,7 +14,7 @@ inputs:
   version:
     description: 'VerdictUI CLI version to download and cache on macOS runners when verdictui is not already in PATH'
     required: false
-    default: '1.4.0'
+    default: '1.4.1'
   working-directory:
     description: 'Directory in which to execute verdictui'
     required: false
@@ -27,6 +27,18 @@ inputs:
     description: 'Fail the workflow step when verdictui exits 2 (UNAVAILABLE / infrastructure refusal) instead of only failing on exit 1 (UI FAIL)'
     required: false
     default: 'false'
+  post-pr-comment:
+    description: 'Post or update a sticky pull request verdict table comment when running on pull_request events'
+    required: false
+    default: 'false'
+  github-token:
+    description: 'GitHub token used to post or update sticky PR comments when post-pr-comment is true'
+    required: false
+    default: ${{ github.token }}
+  comment-title:
+    description: 'Heading title for the sticky PR comment when post-pr-comment is true'
+    required: false
+    default: 'VerdictUI Verification'
 
 outputs:
   exit-code:
@@ -48,4 +60,7 @@ runs:
         INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
         INPUT_ARGS: ${{ inputs.args }}
         INPUT_FAIL_ON_UNAVAILABLE: ${{ inputs.fail-on-unavailable }}
+        INPUT_POST_PR_COMMENT: ${{ inputs.post-pr-comment }}
+        INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
+        INPUT_COMMENT_TITLE: ${{ inputs.comment-title }}
       run: '"${GITHUB_ACTION_PATH}/scripts/run-verdictui.sh"'

@@ -58,10 +58,29 @@ Show contributors and users that every pull request passes deterministic geometr
 | Input | Required | Default | Description |
 | :--- | :---: | :---: | :--- |
 | `licence-key` | No | `""` | VerdictUI licence key (`${{ secrets.VERDICTUI_LICENSE_KEY }}`). Masks the secret via `::add-mask::` and activates a **24-hour ephemeral CI lease** via `verdictui licence activate` without consuming developer Mac slots. |
-| `version` | No | `"1.4.0"` | VerdictUI Universal macOS CLI version downloaded from `downloads.vohux.com`, Apple-codesign verified (`TeamIdentifier=P6R899T379`), and cached in `$RUNNER_TOOL_CACHE` when `verdictui` is not already in `PATH`. |
+| `version` | No | `"1.4.1"` | VerdictUI Universal macOS CLI version downloaded from `downloads.vohux.com`, Apple-codesign verified (`TeamIdentifier=P6R899T379`), and cached in `$RUNNER_TOOL_CACHE` when `verdictui` is not already in `PATH`. |
 | `working-directory` | No | `"."` | Directory in which `verdictui` runs (useful for monorepos). |
 | `args` | No | `"check"` | CLI subcommand and flags passed to `verdictui` (e.g. `check`, `verify --scenario Checkout`, `sweep --scenario Onboarding`, or `web verify https://staging.example.com`). |
 | `fail-on-unavailable` | No | `"false"` | When `"true"`, exits nonzero if `verdictui` returns `2` (`UNAVAILABLE` — e.g. missing target binary or unreachable staging URL). When `"false"` (default), only real UI defects (`exit 1`) fail the check. |
+| `post-pr-comment` | No | `"false"` | When `"true"` on `pull_request` events, posts or updates a sticky PR verdict comment (`Surface \| Status \| Rules Checked \| Findings`). |
+| `github-token` | No | `${{ github.token }}` | GitHub token used to upsert the sticky PR verdict comment when `post-pr-comment` is `"true"`. |
+| `comment-title` | No | `"VerdictUI Verification"` | Heading used in the sticky PR comment and step summary. |
+
+### Sticky Pull Request Verdict Comments (`v1.1.0+`)
+
+```yaml
+permissions:
+  contents: read
+  pull-requests: write
+
+steps:
+  - uses: actions/checkout@v4
+  - uses: vohux-dev/verdictui-action@v1
+    with:
+      licence-key: ${{ secrets.VERDICTUI_LICENSE_KEY }}
+      args: check
+      post-pr-comment: 'true'
+```
 
 ---
 
