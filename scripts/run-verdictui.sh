@@ -14,6 +14,7 @@ SARIF_FILE_INPUT="${INPUT_SARIF_FILE:-}"
 JUNIT_FILE_INPUT="${INPUT_JUNIT_FILE:-}"
 OUTPUT_FILE_INPUT="${INPUT_OUTPUT_FILE:-}"
 FAIL_ON_UNAVAILABLE="${INPUT_FAIL_ON_UNAVAILABLE:-false}"
+ANNOTATE_FINDINGS="${INPUT_ANNOTATE:-true}"
 POST_PR_COMMENT="${INPUT_POST_PR_COMMENT:-false}"
 COMMENT_TITLE="${INPUT_COMMENT_TITLE:-VerdictUI Verification}"
 GH_TOKEN_INPUT="${INPUT_GITHUB_TOKEN:-}"
@@ -42,10 +43,12 @@ write_outputs() {
   local sarif_out="${3:-}"
   local junit_out="${4:-}"
   local file_out="${5:-}"
+  local findings_cnt="${6:-0}"
   if [ -n "${GITHUB_OUTPUT:-}" ]; then
     {
       printf 'exit-code=%s\n' "$code"
       printf 'verdict=%s\n' "$verdict"
+      printf 'findings-count=%s\n' "$findings_cnt"
       if [ -n "$sarif_out" ]; then
         printf 'sarif-file=%s\n' "$sarif_out"
       fi
@@ -65,6 +68,7 @@ write_summary() {
   local cli_version="$3"
   local json_file="$4"
   local note="${5:-}"
+  local elapsed_ms="${6:-}"
 
   local md_file
   md_file="$(mktemp "${TMPDIR:-/tmp}/verdictui-md.XXXXXX")"
@@ -77,6 +81,7 @@ write_summary() {
   SUMMARY_JSON_FILE="$json_file" \
   SUMMARY_NOTE="$note" \
   SUMMARY_TITLE="$COMMENT_TITLE" \
+  SUMMARY_ELAPSED_MS="$elapsed_ms" \
   /usr/bin/python3 - <<'PY' > "$md_file"
 import json
 import os
@@ -89,10 +94,12 @@ workdir = os.environ["SUMMARY_WORKDIR"]
 json_file = os.environ["SUMMARY_JSON_FILE"]
 note = os.environ.get("SUMMARY_NOTE", "").strip()
 title = os.environ.get("SUMMARY_TITLE", "VerdictUI Verification").strip() or "VerdictUI Verification"
+overall_elapsed = os.environ.get("SUMMARY_ELAPSED_MS", "").strip()
 
 icon = {"PASS": "✅", "FAIL": "❌", "UNAVAILABLE": "⚠️"}.get(verdict, "ℹ️")
 lines = [
     "<!-- verdictui-action-verdict -->",
+    "<!-- verdictui-pr-summary -->",
     f"### {icon} {title} — `{verdict}`",
     "",
     "| Field | Value |",
@@ -102,8 +109,10 @@ lines = [
     f"| **Command** | `verdictui {args}` |",
     f"| **Working Directory** | `{workdir}` |",
     f"| **CLI Version** | `{cli_version}` |",
-    "",
 ]
+if overall_elapsed:
+    lines.append(f"| **Latency** | `{overall_elapsed} ms` |")
+lines.append("")
 
 if note:
     lines.extend([f"> {note}", ""])
@@ -139,12 +148,35 @@ if isinstance(data, dict):
 
     targets = data.get("targets") or data.get("checks") or data.get("results")
     if isinstance(targets, list) and targets:
-        lines.extend([
-            "#### Target Verdicts",
-            "",
-            "| Surface | Status | Rules Checked | Findings |",
-            "| :--- | :--- | ---: | ---: |",
-        ])
+        has_any_latency = any(
+            isinstance(it, dict)
+            and (
+                first_present(
+                    it.get("elapsedMs"),
+                    it.get("elapsed_ms"),
+                    it.get("durationMs"),
+                    it.get("duration_ms"),
+                    (it.get("verdict") if isinstance(it.get("verdict"), dict) else {}).get("elapsedMs"),
+                    (it.get("verdict") if isinstance(it.get("verdict"), dict) else {}).get("durationMs"),
+                )
+                is not None
+            )
+            for it in targets
+        )
+        if has_any_latency:
+            lines.extend([
+                "#### Target Verdicts",
+                "",
+                "| Surface | Status | Latency | Rules Checked | Findings |",
+                "| :--- | :--- | ---: | ---: | ---: |",
+            ])
+        else:
+            lines.extend([
+                "#### Target Verdicts",
+                "",
+                "| Surface | Status | Rules Checked | Findings |",
+                "| :--- | :--- | ---: | ---: |",
+            ])
         for item in targets[:25]:
             if not isinstance(item, dict):
                 continue
@@ -159,6 +191,14 @@ if isinstance(data, dict):
                 or ("PASS" if item.get("passed") is True else ("FAIL" if item.get("passed") is False else verdict))
             )
             t_verdict = clean_cell(str(status_val).upper())
+            lat_raw = first_present(
+                item.get("elapsedMs"),
+                item.get("elapsed_ms"),
+                item.get("durationMs"),
+                item.get("duration_ms"),
+                v_dict.get("elapsedMs"),
+                v_dict.get("durationMs"),
+            )
             rc_raw = first_present(
                 item.get("rulesChecked"),
                 item.get("rules_checked"),
@@ -171,7 +211,11 @@ if isinstance(data, dict):
             f_list = item.get("findings") if isinstance(item.get("findings"), list) else v_dict.get("findings")
             fc_raw = first_present(item.get("findingCount"), item.get("finding_count"), v_dict.get("findingCount"))
             f_count = len(f_list) if isinstance(f_list, list) else int(fc_raw if fc_raw is not None else 0)
-            lines.append(f"| `{name}` (`{surface}`) | **{t_verdict}** | {rules_checked} | {f_count} |")
+            if has_any_latency:
+                lat_cell = f"{round(float(lat_raw))} ms" if isinstance(lat_raw, (int, float)) else (clean_cell(lat_raw) if lat_raw is not None else "—")
+                lines.append(f"| `{name}` (`{surface}`) | **{t_verdict}** | {lat_cell} | {rules_checked} | {f_count} |")
+            else:
+                lines.append(f"| `{name}` (`{surface}`) | **{t_verdict}** | {rules_checked} | {f_count} |")
         lines.append("")
 
     findings = []
@@ -208,7 +252,7 @@ if isinstance(data, dict):
 
 lines.extend([
     "---",
-    "*Verified by [VerdictUI](https://vohux.com/verdictui) — deterministic SwiftUI, AppKit & Web UI verification*",
+    "*Verified by [VerdictUI](https://vohux.com/verdictui) — deterministic SwiftUI, AppKit, Simulator & Web UI verification*",
     "",
 ])
 
@@ -257,7 +301,7 @@ headers = {
     "User-Agent": "vohux-dev-verdictui-action",
     "Content-Type": "application/json",
 }
-marker = "<!-- verdictui-action-verdict -->"
+markers = ("<!-- verdictui-action-verdict -->", "<!-- verdictui-pr-summary -->")
 
 try:
     existing_id = None
@@ -271,7 +315,8 @@ try:
         if not isinstance(comments, list) or not comments:
             break
         for c in comments:
-            if isinstance(c, dict) and marker in (c.get("body") or ""):
+            c_body = (c.get("body") or "") if isinstance(c, dict) else ""
+            if any(m in c_body for m in markers):
                 existing_id = c.get("id")
                 break
         if existing_id is not None or len(comments) < 100:
@@ -322,7 +367,7 @@ if [ "$VERSION" = "latest" ]; then
   if [ -n "$RESOLVED_VERSION" ]; then
     VERSION="$RESOLVED_VERSION"
   else
-    VERSION="1.4.3"
+    VERSION="1.4.4"
   fi
 fi
 
@@ -471,12 +516,15 @@ EMIT_JUNIT_FILE="$(resolve_report_path "$JUNIT_FILE_INPUT")"
 EMIT_OUTPUT_FILE="$(resolve_report_path "$OUTPUT_FILE_INPUT")"
 
 JSON_OUT="$(mktemp "${TMPDIR:-/tmp}/verdictui-out.XXXXXX")"
-trap 'rm -f "$JSON_OUT"' EXIT INT TERM
+META_OUT="$(mktemp "${TMPDIR:-/tmp}/verdictui-meta.XXXXXX")"
+trap 'rm -f "$JSON_OUT" "$META_OUT"' EXIT INT TERM
 
 set +e
 RUN_ARGS="$ARGS" \
 RUN_WORKDIR="$WORKDIR" \
 RUN_JSON_OUT="$JSON_OUT" \
+RUN_META_OUT="$META_OUT" \
+RUN_ANNOTATE="$ANNOTATE_FINDINGS" \
 RUN_FORMAT="$FORMAT_INPUT" \
 RUN_FILTER="$FILTER_INPUT" \
 RUN_SARIF_FILE="$SARIF_FILE_INPUT" \
@@ -489,11 +537,15 @@ import os
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 args = shlex.split(os.environ["RUN_ARGS"])
 workdir = os.environ["RUN_WORKDIR"]
 json_out = os.environ["RUN_JSON_OUT"]
+meta_out = os.environ["RUN_META_OUT"]
+annotate_raw = os.environ.get("RUN_ANNOTATE", "true").strip().lower()
+emit_annotations = annotate_raw in ("true", "1", "yes", "on")
 fmt = os.environ.get("RUN_FORMAT", "").strip()
 flt = os.environ.get("RUN_FILTER", "").strip()
 sarif_file = os.environ.get("RUN_SARIF_FILE", "").strip()
@@ -605,6 +657,7 @@ if args[0] == "check":
         elif fmt and fmt != "json" and not has_flag("--format"):
             args.extend(["--format", fmt])
 
+started_ns = time.monotonic_ns()
 proc = subprocess.run(
     ["verdictui", *args],
     cwd=workdir,
@@ -612,17 +665,72 @@ proc = subprocess.run(
     stderr=None,
     text=True,
 )
+elapsed_ms = max(1, round((time.monotonic_ns() - started_ns) / 1_000_000))
 raw_stdout = proc.stdout or ""
-if pending_junit_fallback or pending_output_fallback:
-    try:
-        parsed_report = json.loads(raw_stdout) if raw_stdout.strip() else None
-    except Exception:
-        parsed_report = None
-    if isinstance(parsed_report, dict):
-        if pending_junit_fallback:
-            write_work_file(pending_junit_fallback, render_junit_from_report(parsed_report))
-        if pending_output_fallback:
-            write_work_file(pending_output_fallback, json.dumps(parsed_report, indent=2) + "\n")
+parsed_report = None
+try:
+    parsed_report = json.loads(raw_stdout) if raw_stdout.strip() else None
+except Exception:
+    parsed_report = None
+
+if isinstance(parsed_report, dict) and (pending_junit_fallback or pending_output_fallback):
+    if pending_junit_fallback:
+        write_work_file(pending_junit_fallback, render_junit_from_report(parsed_report))
+    if pending_output_fallback:
+        write_work_file(pending_output_fallback, json.dumps(parsed_report, indent=2) + "\n")
+
+def esc_msg(s: str) -> str:
+    return s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+def esc_prop(s: str) -> str:
+    return esc_msg(s).replace(":", "%3A").replace(",", "%2C")
+
+all_findings: list[dict] = []
+if isinstance(parsed_report, dict):
+    if isinstance(parsed_report.get("findings"), list):
+        for f in parsed_report["findings"]:
+            if isinstance(f, dict):
+                all_findings.append(dict(f))
+    targets = parsed_report.get("targets") or parsed_report.get("checks") or parsed_report.get("results")
+    if isinstance(targets, list):
+        for item in targets:
+            if not isinstance(item, dict):
+                continue
+            t_name = str(item.get("name") or item.get("id") or item.get("scenario") or "")
+            raw_v = item.get("verdict")
+            item_findings = (
+                item.get("findings")
+                if isinstance(item.get("findings"), list)
+                else (raw_v.get("findings") if isinstance(raw_v, dict) else None)
+            )
+            if isinstance(item_findings, list):
+                for f in item_findings:
+                    if isinstance(f, dict):
+                        enriched = dict(f)
+                        enriched.setdefault("_target", t_name)
+                        all_findings.append(enriched)
+
+default_manifest = ".verdictui/checks.json" if (Path(workdir) / ".verdictui" / "checks.json").is_file() else ""
+if emit_annotations and all_findings:
+    for f in all_findings[:50]:
+        sev = str(f.get("severity") or "error").strip().lower()
+        level = "warning" if sev in ("warning", "warn", "info") else "error"
+        rule = str(f.get("rule") or f.get("code") or "verdictui-finding").strip()
+        target_name = str(f.get("_target") or "").strip()
+        node = str(f.get("nodeID") or f.get("node_id") or f.get("nodePath") or "root").strip()
+        msg = str(f.get("message") or f.get("summary") or "UI verification finding").strip()
+        file_val = str(f.get("file") or f.get("sourceFile") or default_manifest).strip()
+        line_val = f.get("line") or f.get("startLine")
+        title_val = f"VerdictUI {rule}" + (f" ({target_name})" if target_name else "")
+        props = [f"title={esc_prop(title_val)}"]
+        if file_val:
+            props.append(f"file={esc_prop(file_val)}")
+        if isinstance(line_val, int) and line_val > 0:
+            props.append(f"line={line_val}")
+        sys.stdout.write(f"::{level} {','.join(props)}::{esc_msg(f'[{node}] {msg}')}\n")
+
+with open(meta_out, "w", encoding="utf-8") as mf:
+    json.dump({"elapsed_ms": elapsed_ms, "findings_count": len(all_findings)}, mf)
 with open(json_out, "w", encoding="utf-8") as fh:
     fh.write(raw_stdout)
 if raw_stdout:
@@ -646,8 +754,11 @@ case "$EXIT_CODE" in
     ;;
 esac
 
-write_outputs "$EXIT_CODE" "$VERDICT" "$EMIT_SARIF_FILE" "$EMIT_JUNIT_FILE" "$EMIT_OUTPUT_FILE"
-write_summary "$VERDICT" "$EXIT_CODE" "$CLI_VERSION" "$JSON_OUT"
+RUN_ELAPSED_MS="$(/usr/bin/python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("elapsed_ms",""))' "$META_OUT" 2>/dev/null || true)"
+FINDINGS_COUNT="$(/usr/bin/python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("findings_count",0))' "$META_OUT" 2>/dev/null || echo 0)"
+
+write_outputs "$EXIT_CODE" "$VERDICT" "$EMIT_SARIF_FILE" "$EMIT_JUNIT_FILE" "$EMIT_OUTPUT_FILE" "$FINDINGS_COUNT"
+write_summary "$VERDICT" "$EXIT_CODE" "$CLI_VERSION" "$JSON_OUT" "" "$RUN_ELAPSED_MS"
 
 if [ "$VERDICT" = "PASS" ]; then
   exit 0
