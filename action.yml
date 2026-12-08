@@ -1,6 +1,6 @@
 name: 'VerdictUI — Deterministic UI Verification'
 author: 'Vohux Inc.'
-description: 'Deterministic SwiftUI, AppKit & Web UI verification in GitHub Actions — zero pixel flake, cited node IDs'
+description: 'Deterministic SwiftUI, AppKit, iOS/visionOS Simulator & Web UI verification in GitHub Actions — zero pixel flake, cited node IDs'
 
 branding:
   icon: 'check-circle'
@@ -59,6 +59,10 @@ inputs:
     description: 'Fail the workflow step when verdictui exits 2 (UNAVAILABLE / infrastructure refusal) instead of only failing on exit 1 (UI FAIL)'
     required: false
     default: 'false'
+  annotate:
+    description: 'Emit per-finding GitHub Actions workflow annotations (::error / ::warning with file, line, rule, and node ID)'
+    required: false
+    default: 'true'
   post-pr-comment:
     description: 'Post or update a sticky pull request verdict table comment when running on pull_request events'
     required: false
@@ -88,6 +92,9 @@ outputs:
   output-file:
     description: 'Path to the generated report file when output-file is configured'
     value: ${{ steps.verdictui.outputs.output-file }}
+  findings-count:
+    description: 'Total number of cited UI findings observed in the run'
+    value: ${{ steps.verdictui.outputs.findings-count }}
 
 runs:
   using: 'composite'
@@ -109,6 +116,7 @@ runs:
         INPUT_JUNIT_FILE: ${{ inputs.junit-file }}
         INPUT_OUTPUT_FILE: ${{ inputs.output-file }}
         INPUT_FAIL_ON_UNAVAILABLE: ${{ inputs.fail-on-unavailable }}
+        INPUT_ANNOTATE: ${{ inputs.annotate }}
         INPUT_POST_PR_COMMENT: ${{ inputs.post-pr-comment }}
         INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
         INPUT_COMMENT_TITLE: ${{ inputs.comment-title }}

@@ -359,12 +359,106 @@ exit 0
 
     def test_action_yml_exposes_sarif_junit_filter_format_and_output(self) -> None:
         yml = ACTION_YML.read_text(encoding="utf-8")
-        for key in ("format:", "filter:", "sarif-file:", "junit-file:", "output-file:"):
+        for key in ("format:", "filter:", "sarif-file:", "junit-file:", "output-file:", "annotate:", "findings-count:"):
             self.assertIn(key, yml)
         proc = subprocess.run(
             ["bash", "-n", str(SCRIPT)], capture_output=True, text=True, check=False
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_inline_github_annotations_latency_table_and_pr_summary_marker(self) -> None:
+        with tempfile.TemporaryDirectory() as raw_tmp:
+            tmp = Path(raw_tmp)
+            (tmp / ".verdictui").mkdir(parents=True)
+            (tmp / ".verdictui" / "checks.json").write_text('{"checks":[]}', encoding="utf-8")
+            log_path = tmp / "invocations.log"
+            output_path = tmp / "github_output.txt"
+            summary_path = tmp / "step_summary.md"
+
+            report = {
+                "status": "fail",
+                "checks": [
+                    {
+                        "name": "checkout-sheet",
+                        "kind": "simulator",
+                        "status": "fail",
+                        "elapsedMs": 142.4,
+                        "rulesChecked": 12,
+                        "verdict": {
+                            "status": "fail",
+                            "findings": [
+                                {
+                                    "rule": "low-contrast",
+                                    "severity": "error",
+                                    "nodeID": "root/button[0]",
+                                    "file": "Sources/CheckoutView.swift",
+                                    "line": 88,
+                                    "message": "Contrast 2.41 < 4.50 WCAG AA",
+                                },
+                                {
+                                    "rule": "tap-target",
+                                    "severity": "warning",
+                                    "nodeID": "root/button[1]",
+                                    "message": "Height 34pt < 44pt",
+                                },
+                            ],
+                        },
+                    }
+                ],
+            }
+            env = self._make_stub_env(tmp, report, log_path)
+            # Make verdictui exit 1 for UI failure
+            verdictui_stub = tmp / "bin" / "verdictui"
+            verdictui_stub.write_text(
+                verdictui_stub.read_text(encoding="utf-8").replace("cat \"", "cat \"").replace("exit 0\n\"\"\"", "exit 1\n\"\"\""),
+                encoding="utf-8",
+            )
+            raw_stub = verdictui_stub.read_text(encoding="utf-8")
+            verdictui_stub.write_text(
+                raw_stub[: raw_stub.rfind("exit 0")] + "exit 1\n",
+                encoding="utf-8",
+            )
+            env["GITHUB_OUTPUT"] = str(output_path)
+            env["GITHUB_STEP_SUMMARY"] = str(summary_path)
+            env["INPUT_WORKING_DIRECTORY"] = str(tmp)
+            env["INPUT_ARGS"] = "check"
+
+            proc = subprocess.run(
+                ["bash", str(SCRIPT)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn(
+                "::error title=VerdictUI low-contrast (checkout-sheet),file=Sources/CheckoutView.swift,line=88::[root/button[0]] Contrast 2.41 < 4.50 WCAG AA",
+                proc.stdout,
+            )
+            self.assertIn(
+                "::warning title=VerdictUI tap-target (checkout-sheet),file=.verdictui/checks.json::[root/button[1]] Height 34pt < 44pt",
+                proc.stdout,
+            )
+            outputs = output_path.read_text(encoding="utf-8")
+            self.assertIn("verdict=FAIL\n", outputs)
+            self.assertIn("findings-count=2\n", outputs)
+
+            md = summary_path.read_text(encoding="utf-8")
+            self.assertIn("<!-- verdictui-pr-summary -->", md)
+            self.assertIn("| **Latency** |", md)
+            self.assertIn("| `checkout-sheet` (`simulator`) | **FAIL** | 142 ms | 12 | 2 |", md)
+
+            # Verify annotate=false suppresses per-finding annotations
+            env["INPUT_ANNOTATE"] = "false"
+            proc_quiet = subprocess.run(
+                ["bash", str(SCRIPT)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_quiet.returncode, 1)
+            self.assertNotIn("file=Sources/CheckoutView.swift,line=88", proc_quiet.stdout)
 
 
 if __name__ == "__main__":

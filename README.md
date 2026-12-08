@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/vohux-dev/verdictui-action?style=flat-square&color=C9A84C)](https://github.com/vohux-dev/verdictui-action/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
 
-Run **deterministic SwiftUI, AppKit, Live macOS AX, and Web UI verification** in GitHub Actions on `macos-*` runners — **zero pixel flake**, settled virtual clocks, and machine-readable `PASS` / `FAIL` / `UNAVAILABLE` verdicts with cited node IDs and rule names.
+Run **deterministic SwiftUI, AppKit, Live macOS AX, iOS/visionOS Simulator, and Web UI verification** in GitHub Actions on `macos-*` runners — **zero pixel flake**, settled virtual clocks, and machine-readable `PASS` / `FAIL` / `UNAVAILABLE` verdicts with cited node IDs, inline GitHub diff annotations, and rule names.
 
 - **Website & 15-Day Free Trial:** [https://vohux.com/verdictui](https://vohux.com/verdictui)
 - **AI Agent & MCP Plugin (30 Tools):** [vohux-dev/verdictui-plugin](https://github.com/vohux-dev/verdictui-plugin)
@@ -68,7 +68,8 @@ Show contributors and users that every pull request passes deterministic geometr
 | `junit-file` | No | `""` | Write a JUnit XML report to this path while keeping JSON on stdout for summaries/PR comments. |
 | `output-file` | No | `""` | Write the report selected by `format` to this path while keeping JSON on stdout. |
 | `fail-on-unavailable` | No | `"false"` | When `"true"`, exits nonzero if `verdictui` returns `2` (`UNAVAILABLE` — e.g. missing target binary or unreachable staging URL). When `"false"` (default), only real UI defects (`exit 1`) fail the check. |
-| `post-pr-comment` | No | `"false"` | When `"true"` on `pull_request` events, posts or updates a sticky PR verdict comment (`Surface \| Status \| Rules Checked \| Findings`). |
+| `annotate` | No | `"true"` | Emit per-finding GitHub Actions workflow annotations (`::error` / `::warning` with `file`, `line`, `rule`, and cited `nodeID`) directly on the PR Files Changed & Checks tabs. |
+| `post-pr-comment` | No | `"false"` | When `"true"` on `pull_request` events, posts or updates an idempotent sticky PR verdict comment (`<!-- verdictui-pr-summary -->` with `Surface \| Status \| Latency \| Rules Checked \| Findings`). |
 | `github-token` | No | `${{ github.token }}` | GitHub token used to upsert the sticky PR verdict comment when `post-pr-comment` is `"true"`. |
 | `comment-title` | No | `"VerdictUI Verification"` | Heading used in the sticky PR comment and step summary. |
 
@@ -99,6 +100,7 @@ steps:
 | `sarif-file` | path | Path to the generated SARIF 2.1.0 file when `sarif-file` is configured. |
 | `junit-file` | path | Path to the generated JUnit XML file when `junit-file` is configured. |
 | `output-file` | path | Path to the generated report file when `output-file` is configured. |
+| `findings-count` | integer | Total number of cited UI findings observed across all verified targets. |
 
 ### Three-Valued Exit Semantics
 
@@ -153,6 +155,16 @@ Generate `.verdictui/checks.json` and a starter workflow in any repo with `verdi
     licence-key: ${{ secrets.VERDICTUI_LICENSE_KEY }}
     args: web verify "${{ steps.deploy.outputs.preview_url }}"
     fail-on-unavailable: 'true'
+```
+
+### Semantically Judge Booted iOS, iPadOS & visionOS Simulators (`v1.4.0+` / VerdictUI `1.4.4+`)
+```yaml
+- name: Boot & Semantically Verify iPhone 16 Pro Simulator
+  uses: vohux-dev/verdictui-action@v1
+  with:
+    licence-key: ${{ secrets.VERDICTUI_LICENSE_KEY }}
+    args: simulator verify --device "iPhone 16 Pro" --bundle-id com.example.MyApp --expect-text "Welcome"
+    post-pr-comment: 'true'
 ```
 
 ---
