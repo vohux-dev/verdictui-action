@@ -112,17 +112,18 @@ VerdictUI never conflates infrastructure faults with product UI regressions:
 
 ## Advanced Examples
 
-### GitHub Code Scanning (SARIF 2.1.0), JUnit & Scoped PR Filters (`v1.2.0+`)
-Generate `.verdictui/checks.json` and a starter workflow in any repo with `verdictui init --ci`, then upload SARIF findings directly to the GitHub **Security** tab:
+### GitHub Code Scanning (SARIF 2.1.0), JUnit & Scoped PR Filters (`v1.3.0+`)
+Generate `.verdictui/checks.json` and a starter workflow in any repo with `verdictui init --ci`, then emit **both** SARIF 2.1.0 and JUnit XML in a single `verdictui check` pass while keeping JSON on stdout for step summaries and sticky PR comments:
 
 ```yaml
-- name: Verify UI & Emit SARIF
+- name: Verify UI & Emit SARIF + JUnit
   id: ui
   uses: vohux-dev/verdictui-action@v1
   with:
     auto-trial: 'true'
     filter: dashboard
     sarif-file: verdictui.sarif
+    junit-file: verdictui-junit.xml
     post-pr-comment: 'true'
 
 - name: Upload SARIF to GitHub Code Scanning
@@ -131,8 +132,6 @@ Generate `.verdictui/checks.json` and a starter workflow in any repo with `verdi
   with:
     sarif_file: ${{ steps.ui.outputs.sarif-file }}
 ```
-
-Or emit JUnit XML (`junit-file: verdictui-junit.xml`) for CI test reporters without duplicating checks.
 
 ### Verify a Specific SwiftUI Scenario Across Dynamic Type & Dark Mode
 ```yaml

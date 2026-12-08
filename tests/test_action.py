@@ -31,7 +31,9 @@ class _FastHTTPServer(HTTPServer):
 
 
 class VerdictUIActionTests(unittest.TestCase):
-    def _make_stub_env(self, tmp: Path, report: dict, log_path: Path) -> dict[str, str]:
+    def _make_stub_env(
+        self, tmp: Path, report: dict, log_path: Path, *, supports_multi_out: bool = False
+    ) -> dict[str, str]:
         bin_dir = tmp / "bin"
         bin_dir.mkdir(parents=True, exist_ok=True)
         report_file = tmp / "report.json"
@@ -41,13 +43,18 @@ class VerdictUIActionTests(unittest.TestCase):
         uname_stub.write_text("#!/usr/bin/env bash\necho Darwin\n", encoding="utf-8")
         uname_stub.chmod(0o755)
 
+        help_flags = "--format --output --filter --sarif-out --junit-out" if supports_multi_out else "--format --output --filter"
         verdictui_stub = bin_dir / "verdictui"
         verdictui_stub.write_text(
             f"""#!/usr/bin/env bash
 set -euo pipefail
+if [ "${{1:-}}" = "check" ] && [ "${{2:-}}" = "--help" ]; then
+  echo "USAGE: verdictui check {help_flags}"
+  exit 0
+fi
 printf '%s\\n' "$*" >> "{log_path}"
 if [ "${{1:-}}" = "--version" ]; then
-  echo "1.4.2"
+  echo "1.4.3"
   exit 0
 fi
 if [ "${{1:-}}" = "licence" ]; then
@@ -261,12 +268,16 @@ exit 0
             self.assertIn("verdict=PASS\n", outputs)
             self.assertIn(f"sarif-file={app_dir}/verdictui.sarif\n", outputs)
 
-    def test_junit_file_and_mutually_exclusive_report_outputs(self) -> None:
+    def test_junit_and_multi_report_outputs_in_single_pass(self) -> None:
         with tempfile.TemporaryDirectory() as raw_tmp:
             tmp = Path(raw_tmp)
             log_path = tmp / "invocations.log"
             output_path = tmp / "github_output.txt"
-            env = self._make_stub_env(tmp, {"status": "pass", "checks": []}, log_path)
+            env = self._make_stub_env(
+                tmp,
+                {"status": "pass", "checks": [{"name": "home", "status": "pass"}]},
+                log_path,
+            )
             env["GITHUB_OUTPUT"] = str(output_path)
             env["INPUT_WORKING_DIRECTORY"] = str(tmp)
             env["INPUT_ARGS"] = "check"
@@ -289,16 +300,62 @@ exit 0
                 output_path.read_text(encoding="utf-8"),
             )
 
+            # Simultaneous sarif-file + junit-file + output-file on 1.4.3 fallback CLI:
+            log_path.write_text("", encoding="utf-8")
+            output_path.write_text("", encoding="utf-8")
             env["INPUT_SARIF_FILE"] = "verdictui.sarif"
-            env["INPUT_FAIL_ON_UNAVAILABLE"] = "true"
-            proc_bad = subprocess.run(
+            env["INPUT_OUTPUT_FILE"] = "verdictui-report.json"
+            proc_multi_fallback = subprocess.run(
                 ["bash", str(SCRIPT)],
                 env=env,
                 capture_output=True,
                 text=True,
                 check=False,
             )
-            self.assertEqual(proc_bad.returncode, 2)
+            self.assertEqual(proc_multi_fallback.returncode, 0, proc_multi_fallback.stderr)
+            self.assertIn(
+                "check --format sarif --output verdictui.sarif",
+                log_path.read_text(encoding="utf-8").splitlines(),
+            )
+            self.assertTrue((tmp / "verdictui-junit.xml").is_file())
+            self.assertIn('<testcase name="home"', (tmp / "verdictui-junit.xml").read_text(encoding="utf-8"))
+            self.assertTrue((tmp / "verdictui-report.json").is_file())
+            multi_outputs = output_path.read_text(encoding="utf-8")
+            self.assertIn(f"sarif-file={tmp}/verdictui.sarif\n", multi_outputs)
+            self.assertIn(f"junit-file={tmp}/verdictui-junit.xml\n", multi_outputs)
+            self.assertIn(f"output-file={tmp}/verdictui-report.json\n", multi_outputs)
+
+        # Simultaneous sarif-file + junit-file + output-file on >= 1.4.4 CLI with native --sarif-out/--junit-out:
+        with tempfile.TemporaryDirectory() as raw_tmp2:
+            tmp2 = Path(raw_tmp2)
+            log_path2 = tmp2 / "invocations.log"
+            output_path2 = tmp2 / "github_output.txt"
+            env2 = self._make_stub_env(
+                tmp2,
+                {"status": "pass", "checks": [{"name": "home", "status": "pass"}]},
+                log_path2,
+                supports_multi_out=True,
+            )
+            env2["GITHUB_OUTPUT"] = str(output_path2)
+            env2["INPUT_WORKING_DIRECTORY"] = str(tmp2)
+            env2["INPUT_ARGS"] = "check"
+            env2["INPUT_SARIF_FILE"] = "verdictui.sarif"
+            env2["INPUT_JUNIT_FILE"] = "verdictui-junit.xml"
+            env2["INPUT_OUTPUT_FILE"] = "verdictui.md"
+            env2["INPUT_FORMAT"] = "markdown"
+
+            proc_native = subprocess.run(
+                ["bash", str(SCRIPT)],
+                env=env2,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_native.returncode, 0, proc_native.stderr)
+            self.assertIn(
+                "check --sarif-out verdictui.sarif --junit-out verdictui-junit.xml --format markdown --output verdictui.md",
+                log_path2.read_text(encoding="utf-8").splitlines(),
+            )
 
     def test_action_yml_exposes_sarif_junit_filter_format_and_output(self) -> None:
         yml = ACTION_YML.read_text(encoding="utf-8")
