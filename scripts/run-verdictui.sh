@@ -322,7 +322,7 @@ if [ "$VERSION" = "latest" ]; then
   if [ -n "$RESOLVED_VERSION" ]; then
     VERSION="$RESOLVED_VERSION"
   else
-    VERSION="1.4.2"
+    VERSION="1.4.3"
   fi
 fi
 
@@ -445,14 +445,6 @@ if [ ! -d "$WORKDIR" ]; then
   finish_unavailable "Working directory '${WORKDIR}' does not exist." "$CLI_VERSION"
 fi
 
-REPORT_TARGET_COUNT=0
-[ -n "$SARIF_FILE_INPUT" ] && REPORT_TARGET_COUNT=$((REPORT_TARGET_COUNT + 1))
-[ -n "$JUNIT_FILE_INPUT" ] && REPORT_TARGET_COUNT=$((REPORT_TARGET_COUNT + 1))
-[ -n "$OUTPUT_FILE_INPUT" ] && REPORT_TARGET_COUNT=$((REPORT_TARGET_COUNT + 1))
-if [ "$REPORT_TARGET_COUNT" -gt 1 ]; then
-  finish_unavailable "Inputs 'sarif-file', 'junit-file', and 'output-file' are mutually exclusive; set at most one." "$CLI_VERSION"
-fi
-
 if [ -n "$FORMAT_INPUT" ]; then
   case "$FORMAT_INPUT" in
     json|sarif|junit|github|markdown) ;;
@@ -491,10 +483,13 @@ RUN_SARIF_FILE="$SARIF_FILE_INPUT" \
 RUN_JUNIT_FILE="$JUNIT_FILE_INPUT" \
 RUN_OUTPUT_FILE="$OUTPUT_FILE_INPUT" \
 /usr/bin/python3 - <<'PY'
+import html
+import json
 import os
 import shlex
 import subprocess
 import sys
+from pathlib import Path
 
 args = shlex.split(os.environ["RUN_ARGS"])
 workdir = os.environ["RUN_WORKDIR"]
@@ -511,23 +506,104 @@ if not args:
 def has_flag(flag: str) -> bool:
     return flag in args or any(a.startswith(f"{flag}=") for a in args)
 
+def cli_supports_multi_out() -> bool:
+    try:
+        probe = subprocess.run(
+            ["verdictui", "check", "--help"],
+            cwd=workdir,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=10,
+        )
+        help_text = (probe.stdout or "") + "\n" + (probe.stderr or "")
+        return "--sarif-out" in help_text and "--junit-out" in help_text
+    except Exception:
+        return False
+
+def render_junit_from_report(report: dict) -> str:
+    checks = report.get("checks")
+    if not isinstance(checks, list):
+        checks = []
+    failures = sum(1 for c in checks if isinstance(c, dict) and c.get("status") == "fail")
+    errors = sum(1 for c in checks if isinstance(c, dict) and c.get("status") == "unavailable")
+    if not checks and report.get("status") == "unavailable":
+        errors = 1
+    total = len(checks) if checks else (1 if errors else 0)
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        f'<testsuites tests="{total}" failures="{failures}" errors="{errors}">',
+        f'  <testsuite name="VerdictUI" tests="{total}" failures="{failures}" errors="{errors}">',
+    ]
+    if not checks and errors:
+        msg = html.escape(str(report.get("error") or "Declared target could not be verified."), quote=True)
+        lines.extend([
+            '    <testcase name="verdictui-check" classname="VerdictUI">',
+            f'      <error type="verdictui-unavailable" message="{msg}">{msg}</error>',
+            '    </testcase>',
+        ])
+    for entry in checks:
+        if not isinstance(entry, dict):
+            continue
+        name = html.escape(str(entry.get("name") or "check"), quote=True)
+        st = str(entry.get("status") or "unavailable")
+        lines.append(f'    <testcase name="{name}" classname="VerdictUI">')
+        if st == "fail":
+            findings = ((entry.get("verdict") or {}).get("findings") or []) if isinstance(entry.get("verdict"), dict) else []
+            details = "; ".join(
+                f"[{f.get('rule', 'finding')}] {f.get('nodeID', '')}: {f.get('message', '')}"
+                for f in findings if isinstance(f, dict)
+            ) or "UI verification failed"
+            esc = html.escape(details, quote=True)
+            lines.append(f'      <failure type="verdictui-fail" message="{esc}">{esc}</failure>')
+        elif st != "pass":
+            msg = html.escape(str(entry.get("error") or "Declared target could not be verified."), quote=True)
+            lines.append(f'      <error type="verdictui-unavailable" message="{msg}">{msg}</error>')
+        lines.append("    </testcase>")
+    lines.extend(["  </testsuite>", "</testsuites>", ""])
+    return "\n".join(lines)
+
+def write_work_file(rel_or_abs: str, content: str) -> None:
+    target = Path(rel_or_abs) if os.path.isabs(rel_or_abs) else Path(workdir) / rel_or_abs
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content, encoding="utf-8")
+
+pending_junit_fallback = ""
+pending_output_fallback = ""
+
 if args[0] == "check":
     if flt and not has_flag("--filter"):
         args.extend(["--filter", flt])
-    if sarif_file and not has_flag("--output"):
-        if not has_flag("--format"):
-            args.extend(["--format", "sarif"])
-        args.extend(["--output", sarif_file])
-    elif junit_file and not has_flag("--output"):
-        if not has_flag("--format"):
-            args.extend(["--format", "junit"])
-        args.extend(["--output", junit_file])
-    elif output_file and not has_flag("--output"):
-        if fmt and fmt != "json" and not has_flag("--format"):
+    requested = [x for x in (sarif_file, junit_file, output_file) if x]
+    if len(requested) > 1 and cli_supports_multi_out():
+        if sarif_file and not has_flag("--sarif-out"):
+            args.extend(["--sarif-out", sarif_file])
+        if junit_file and not has_flag("--junit-out"):
+            args.extend(["--junit-out", junit_file])
+        if output_file and not has_flag("--output"):
+            if fmt and fmt != "json" and not has_flag("--format"):
+                args.extend(["--format", fmt])
+            args.extend(["--output", output_file])
+        elif fmt and fmt != "json" and not has_flag("--format"):
             args.extend(["--format", fmt])
-        args.extend(["--output", output_file])
-    elif fmt and fmt != "json" and not has_flag("--format"):
-        args.extend(["--format", fmt])
+    else:
+        if sarif_file and not has_flag("--output"):
+            if not has_flag("--format"):
+                args.extend(["--format", "sarif"])
+            args.extend(["--output", sarif_file])
+            pending_junit_fallback = junit_file
+            pending_output_fallback = output_file
+        elif junit_file and not has_flag("--output"):
+            if not has_flag("--format"):
+                args.extend(["--format", "junit"])
+            args.extend(["--output", junit_file])
+            pending_output_fallback = output_file
+        elif output_file and not has_flag("--output"):
+            if fmt and fmt != "json" and not has_flag("--format"):
+                args.extend(["--format", fmt])
+            args.extend(["--output", output_file])
+        elif fmt and fmt != "json" and not has_flag("--format"):
+            args.extend(["--format", fmt])
 
 proc = subprocess.run(
     ["verdictui", *args],
@@ -536,11 +612,22 @@ proc = subprocess.run(
     stderr=None,
     text=True,
 )
+raw_stdout = proc.stdout or ""
+if pending_junit_fallback or pending_output_fallback:
+    try:
+        parsed_report = json.loads(raw_stdout) if raw_stdout.strip() else None
+    except Exception:
+        parsed_report = None
+    if isinstance(parsed_report, dict):
+        if pending_junit_fallback:
+            write_work_file(pending_junit_fallback, render_junit_from_report(parsed_report))
+        if pending_output_fallback:
+            write_work_file(pending_output_fallback, json.dumps(parsed_report, indent=2) + "\n")
 with open(json_out, "w", encoding="utf-8") as fh:
-    fh.write(proc.stdout or "")
-if proc.stdout:
-    sys.stdout.write(proc.stdout)
-    if not proc.stdout.endswith("\n"):
+    fh.write(raw_stdout)
+if raw_stdout:
+    sys.stdout.write(raw_stdout)
+    if not raw_stdout.endswith("\n"):
         sys.stdout.write("\n")
 sys.exit(proc.returncode)
 PY
