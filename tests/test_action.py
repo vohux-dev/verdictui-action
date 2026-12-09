@@ -460,6 +460,46 @@ exit 0
             self.assertEqual(proc_quiet.returncode, 1)
             self.assertNotIn("file=Sources/CheckoutView.swift,line=88", proc_quiet.stdout)
 
+    def test_matrix_and_svg_badge_generation(self) -> None:
+        with tempfile.TemporaryDirectory() as raw_tmp:
+            tmp = Path(raw_tmp)
+            log_path = tmp / "invocations.log"
+            output_path = tmp / "github_output.txt"
+            summary_path = tmp / "step_summary.md"
+            env = self._make_stub_env(
+                tmp,
+                {"status": "pass", "checks": [{"name": "home@desktop-light", "status": "pass"}]},
+                log_path,
+                supports_multi_out=True,
+            )
+            env["GITHUB_OUTPUT"] = str(output_path)
+            env["GITHUB_STEP_SUMMARY"] = str(summary_path)
+            env["INPUT_WORKING_DIRECTORY"] = str(tmp)
+            env["INPUT_ARGS"] = "check"
+            env["INPUT_MATRIX"] = "four-viewport"
+            env["INPUT_BADGE_FILE"] = ".verdictui/badge.svg"
+
+            proc = subprocess.run(
+                ["bash", str(SCRIPT)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn(
+                "check --matrix --matrix-preset four-viewport",
+                log_path.read_text(encoding="utf-8").splitlines(),
+            )
+            badge_svg = (tmp / ".verdictui" / "badge.svg").read_text(encoding="utf-8")
+            self.assertIn("Verified by VerdictUI", badge_svg)
+            self.assertIn(">PASS<", badge_svg)
+            outputs = output_path.read_text(encoding="utf-8")
+            self.assertIn(f"badge-file={tmp}/.verdictui/badge.svg\n", outputs)
+            self.assertIn("badge-markdown=[![Verified by VerdictUI]", outputs)
+            summary_md = summary_path.read_text(encoding="utf-8")
+            self.assertIn("Add the <b>Verified by VerdictUI</b> badge", summary_md)
+
 
 if __name__ == "__main__":
     unittest.main()
