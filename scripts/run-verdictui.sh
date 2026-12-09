@@ -10,6 +10,8 @@ fi
 ARGS="${INPUT_ARGS:-check}"
 FORMAT_INPUT="${INPUT_FORMAT:-}"
 FILTER_INPUT="${INPUT_FILTER:-}"
+MATRIX_INPUT="${INPUT_MATRIX:-false}"
+BADGE_FILE_INPUT="${INPUT_BADGE_FILE:-}"
 SARIF_FILE_INPUT="${INPUT_SARIF_FILE:-}"
 JUNIT_FILE_INPUT="${INPUT_JUNIT_FILE:-}"
 OUTPUT_FILE_INPUT="${INPUT_OUTPUT_FILE:-}"
@@ -44,11 +46,14 @@ write_outputs() {
   local junit_out="${4:-}"
   local file_out="${5:-}"
   local findings_cnt="${6:-0}"
+  local badge_out="${7:-}"
+  local badge_md="[![Verified by VerdictUI](https://img.shields.io/badge/Verified_by-VerdictUI-C9A84C?style=flat-square)](https://vohux.com/verdictui)"
   if [ -n "${GITHUB_OUTPUT:-}" ]; then
     {
       printf 'exit-code=%s\n' "$code"
       printf 'verdict=%s\n' "$verdict"
       printf 'findings-count=%s\n' "$findings_cnt"
+      printf 'badge-markdown=%s\n' "$badge_md"
       if [ -n "$sarif_out" ]; then
         printf 'sarif-file=%s\n' "$sarif_out"
       fi
@@ -58,8 +63,49 @@ write_outputs() {
       if [ -n "$file_out" ]; then
         printf 'output-file=%s\n' "$file_out"
       fi
+      if [ -n "$badge_out" ]; then
+        printf 'badge-file=%s\n' "$badge_out"
+      fi
     } >> "$GITHUB_OUTPUT"
   fi
+}
+
+write_svg_badge() {
+  local verdict="$1"
+  local target_path="$2"
+  if [ -z "$target_path" ]; then
+    return 0
+  fi
+  BADGE_VERDICT="$verdict" BADGE_PATH="$target_path" /usr/bin/python3 - <<'PY'
+import os
+from pathlib import Path
+
+verdict = os.environ["BADGE_VERDICT"].strip().upper()
+out_path = Path(os.environ["BADGE_PATH"])
+out_path.parent.mkdir(parents=True, exist_ok=True)
+
+color = {"PASS": "#C9A84C", "FAIL": "#E05D44"}.get(verdict, "#7A7A85")
+text_fill = "#111116" if verdict == "PASS" else "#FFFFFF"
+label = "Verified by VerdictUI"
+right_w = max(54, len(verdict) * 8 + 18)
+left_w = 136
+total_w = left_w + right_w
+right_x = left_w + right_w / 2.0
+
+svg = f'''<svg xmlns="http://www.w3.org/2000/svg" width="{total_w}" height="20" role="img" aria-label="{label}: {verdict}">
+  <title>{label}: {verdict}</title>
+  <g shape-rendering="crispEdges">
+    <rect width="{left_w}" height="20" fill="#181820"/>
+    <rect x="{left_w}" width="{right_w}" height="20" fill="{color}"/>
+  </g>
+  <g font-family="-apple-system,BlinkMacSystemFont,Segoe UI,DejaVu Sans,Verdana,Geneva,sans-serif" text-rendering="geometricPrecision" font-size="11">
+    <text x="{left_w / 2.0:.1f}" y="14" fill="#F5F3EE" text-anchor="middle">{label}</text>
+    <text x="{right_x:.1f}" y="14" fill="{text_fill}" font-weight="700" text-anchor="middle">{verdict}</text>
+  </g>
+</svg>
+'''
+out_path.write_text(svg, encoding="utf-8")
+PY
 }
 
 write_summary() {
@@ -252,6 +298,15 @@ if isinstance(data, dict):
 
 lines.extend([
     "---",
+    "[![Verified by VerdictUI](https://img.shields.io/badge/Verified_by-VerdictUI-C9A84C?style=flat-square)](https://vohux.com/verdictui)",
+    "",
+    "<details><summary>Add the <b>Verified by VerdictUI</b> badge to your <code>README.md</code></summary>",
+    "",
+    "```markdown",
+    "[![Verified by VerdictUI](https://img.shields.io/badge/Verified_by-VerdictUI-C9A84C?style=flat-square)](https://vohux.com/verdictui)",
+    "```",
+    "</details>",
+    "",
     "*Verified by [VerdictUI](https://vohux.com/verdictui) — deterministic SwiftUI, AppKit, Simulator & Web UI verification*",
     "",
 ])
@@ -514,6 +569,7 @@ resolve_report_path() {
 EMIT_SARIF_FILE="$(resolve_report_path "$SARIF_FILE_INPUT")"
 EMIT_JUNIT_FILE="$(resolve_report_path "$JUNIT_FILE_INPUT")"
 EMIT_OUTPUT_FILE="$(resolve_report_path "$OUTPUT_FILE_INPUT")"
+EMIT_BADGE_FILE="$(resolve_report_path "$BADGE_FILE_INPUT")"
 
 JSON_OUT="$(mktemp "${TMPDIR:-/tmp}/verdictui-out.XXXXXX")"
 META_OUT="$(mktemp "${TMPDIR:-/tmp}/verdictui-meta.XXXXXX")"
@@ -527,6 +583,7 @@ RUN_META_OUT="$META_OUT" \
 RUN_ANNOTATE="$ANNOTATE_FINDINGS" \
 RUN_FORMAT="$FORMAT_INPUT" \
 RUN_FILTER="$FILTER_INPUT" \
+RUN_MATRIX="$MATRIX_INPUT" \
 RUN_SARIF_FILE="$SARIF_FILE_INPUT" \
 RUN_JUNIT_FILE="$JUNIT_FILE_INPUT" \
 RUN_OUTPUT_FILE="$OUTPUT_FILE_INPUT" \
@@ -548,6 +605,7 @@ annotate_raw = os.environ.get("RUN_ANNOTATE", "true").strip().lower()
 emit_annotations = annotate_raw in ("true", "1", "yes", "on")
 fmt = os.environ.get("RUN_FORMAT", "").strip()
 flt = os.environ.get("RUN_FILTER", "").strip()
+mtx = os.environ.get("RUN_MATRIX", "false").strip().lower()
 sarif_file = os.environ.get("RUN_SARIF_FILE", "").strip()
 junit_file = os.environ.get("RUN_JUNIT_FILE", "").strip()
 output_file = os.environ.get("RUN_OUTPUT_FILE", "").strip()
@@ -626,6 +684,10 @@ pending_output_fallback = ""
 if args[0] == "check":
     if flt and not has_flag("--filter"):
         args.extend(["--filter", flt])
+    if mtx and mtx not in ("false", "0", "no", "off") and not has_flag("--matrix"):
+        args.append("--matrix")
+        if mtx in ("four-viewport", "appearance", "full") and not has_flag("--matrix-preset"):
+            args.extend(["--matrix-preset", mtx])
     requested = [x for x in (sarif_file, junit_file, output_file) if x]
     if len(requested) > 1 and cli_supports_multi_out():
         if sarif_file and not has_flag("--sarif-out"):
@@ -757,7 +819,8 @@ esac
 RUN_ELAPSED_MS="$(/usr/bin/python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("elapsed_ms",""))' "$META_OUT" 2>/dev/null || true)"
 FINDINGS_COUNT="$(/usr/bin/python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("findings_count",0))' "$META_OUT" 2>/dev/null || echo 0)"
 
-write_outputs "$EXIT_CODE" "$VERDICT" "$EMIT_SARIF_FILE" "$EMIT_JUNIT_FILE" "$EMIT_OUTPUT_FILE" "$FINDINGS_COUNT"
+write_svg_badge "$VERDICT" "$EMIT_BADGE_FILE"
+write_outputs "$EXIT_CODE" "$VERDICT" "$EMIT_SARIF_FILE" "$EMIT_JUNIT_FILE" "$EMIT_OUTPUT_FILE" "$FINDINGS_COUNT" "$EMIT_BADGE_FILE"
 write_summary "$VERDICT" "$EXIT_CODE" "$CLI_VERSION" "$JSON_OUT" "" "$RUN_ELAPSED_MS"
 
 if [ "$VERDICT" = "PASS" ]; then

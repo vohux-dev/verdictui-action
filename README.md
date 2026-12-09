@@ -64,6 +64,8 @@ Show contributors and users that every pull request passes deterministic geometr
 | `args` | No | `"check"` | CLI subcommand and flags passed to `verdictui` (e.g. `check`, `verify --scenario Checkout`, `sweep --scenario Onboarding`, or `web verify https://staging.example.com`). |
 | `format` | No | `""` | Optional `verdictui check` output format (`json`, `sarif`, `junit`, `github`, or `markdown`; requires VerdictUI `>= 1.4.2`). |
 | `filter` | No | `""` | Run only declared checks whose name contains this substring (`verdictui check --filter`; requires VerdictUI `>= 1.4.2`). |
+| `matrix` | No | `"false"` | Expand checks across VerdictUI's deterministic 4-viewport Light/Dark matrix (`"true"` / `"four-viewport"`, `"appearance"`, or `"full"`; requires VerdictUI `>= 1.4.4`). |
+| `badge-file` | No | `""` | Write a self-contained flat-square `"Verified by VerdictUI"` SVG status badge (`PASS` / `FAIL` / `UNAVAILABLE`) to this path (e.g. `.verdictui/badge.svg`). |
 | `sarif-file` | No | `""` | Write a SARIF 2.1.0 report to this path while keeping JSON on stdout for step summaries and sticky PR comments (pair with `github/codeql-action/upload-sarif@v3`). |
 | `junit-file` | No | `""` | Write a JUnit XML report to this path while keeping JSON on stdout for summaries/PR comments. |
 | `output-file` | No | `""` | Write the report selected by `format` to this path while keeping JSON on stdout. |
@@ -101,6 +103,8 @@ steps:
 | `junit-file` | path | Path to the generated JUnit XML file when `junit-file` is configured. |
 | `output-file` | path | Path to the generated report file when `output-file` is configured. |
 | `findings-count` | integer | Total number of cited UI findings observed across all verified targets. |
+| `badge-file` | path | Path to the generated SVG status badge when `badge-file` is configured. |
+| `badge-markdown` | string | Copy-pasteable Markdown shield snippet advertising `Verified by VerdictUI`. |
 
 ### Three-Valued Exit Semantics
 
