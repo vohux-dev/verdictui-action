@@ -295,6 +295,50 @@ if isinstance(data, dict):
             msg = clean_cell(f.get("message") or f.get("summary") or f.get("detail") or "")
             lines.append(f"| `{rule}` | `{node}` | {msg} |")
         lines.append("")
+        lines.extend([
+            "<details><summary>Agent Repair Brief (exact <code>nodeID</code> fixes for coding agents)</summary>",
+            "",
+            "```text",
+        ])
+        for f in findings[:25]:
+            if not isinstance(f, dict):
+                continue
+            tgt = str(f.get("_target") or "target")
+            sev = str(f.get("severity") or "error").upper()
+            rule = str(f.get("rule") or f.get("code") or "rule")
+            node = str(f.get("nodeID") or f.get("node_id") or f.get("nodePath") or f.get("node") or "root")
+            msg = str(f.get("message") or f.get("summary") or f.get("detail") or "").replace("\n", " ")
+            sug = str(f.get("suggestion") or "").replace("\n", " ")
+            fix_part = f" | fix: {sug}" if sug else ""
+            lines.append(f"- [{tgt}] {sev} [{rule}] node=`{node}`: {msg}{fix_part}")
+        lines.extend([
+            "```",
+            "</details>",
+            "",
+        ])
+
+    diff_rows = []
+    if isinstance(targets, list):
+        for item in targets:
+            if not isinstance(item, dict):
+                continue
+            d = item.get("delta")
+            if isinstance(d, dict):
+                tname = clean_cell(item.get("name") or item.get("id") or "target")
+                add_c = len(d.get("added") or [])
+                rem_c = len(d.get("removed") or [])
+                chg_c = len(d.get("changed") or [])
+                if add_c or rem_c or chg_c:
+                    diff_rows.append(f"| `{tname}` | +{add_c} | -{rem_c} | ~{chg_c} |")
+    if diff_rows:
+        lines.extend([
+            "#### Semantic Diff",
+            "",
+            "| Target | +Added | -Removed | ~Changed |",
+            "| :--- | ---: | ---: | ---: |",
+            *diff_rows,
+            "",
+        ])
 
 lines.extend([
     "---",

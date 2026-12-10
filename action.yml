@@ -36,7 +36,7 @@ inputs:
     required: false
     default: 'check'
   format:
-    description: 'Output format for verdictui check: json, sarif, junit, github, or markdown (requires VerdictUI >= 1.4.2)'
+    description: 'Output format for verdictui check: json, sarif, junit, github, markdown, or agent-brief (requires VerdictUI >= 1.5.0)'
     required: false
     default: ''
   filter:
