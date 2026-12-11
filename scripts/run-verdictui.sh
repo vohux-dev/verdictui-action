@@ -9,6 +9,7 @@ else
 fi
 ARGS="${INPUT_ARGS:-check}"
 FORMAT_INPUT="${INPUT_FORMAT:-}"
+FLOW_FILE_INPUT="${INPUT_FLOW_FILE:-}"
 FILTER_INPUT="${INPUT_FILTER:-}"
 MATRIX_INPUT="${INPUT_MATRIX:-false}"
 BADGE_FILE_INPUT="${INPUT_BADGE_FILE:-}"
@@ -48,12 +49,14 @@ write_outputs() {
   local findings_cnt="${6:-0}"
   local badge_out="${7:-}"
   local badge_md="[![Verified by VerdictUI](https://img.shields.io/badge/Verified_by-VerdictUI-C9A84C?style=flat-square)](https://vohux.com/verdictui)"
+  local flow_badge_md="[![VerdictUI Flow](https://img.shields.io/badge/VerdictUI_Flow-${verdict}-C9A84C?style=flat-square)](https://vohux.com/verdictui)"
   if [ -n "${GITHUB_OUTPUT:-}" ]; then
     {
       printf 'exit-code=%s\n' "$code"
       printf 'verdict=%s\n' "$verdict"
       printf 'findings-count=%s\n' "$findings_cnt"
       printf 'badge-markdown=%s\n' "$badge_md"
+      printf 'flow-badge-markdown=%s\n' "$flow_badge_md"
       if [ -n "$sarif_out" ]; then
         printf 'sarif-file=%s\n' "$sarif_out"
       fi
@@ -589,11 +592,15 @@ if [ ! -d "$WORKDIR" ]; then
   finish_unavailable "Working directory '${WORKDIR}' does not exist." "$CLI_VERSION"
 fi
 
+if [ -n "$FLOW_FILE_INPUT" ] && [ "$ARGS" = "check" ]; then
+  ARGS="flow ${FLOW_FILE_INPUT}"
+fi
+
 if [ -n "$FORMAT_INPUT" ]; then
   case "$FORMAT_INPUT" in
-    json|sarif|junit|github|markdown) ;;
+    json|sarif|junit|github|markdown|agent-brief|gitlab|buildkite|xcode-cloud) ;;
     *)
-      finish_unavailable "Invalid format '${FORMAT_INPUT}'; expected one of json, sarif, junit, github, or markdown." "$CLI_VERSION"
+      finish_unavailable "Invalid format '${FORMAT_INPUT}'; expected one of json, sarif, junit, github, markdown, agent-brief, gitlab, buildkite, or xcode-cloud." "$CLI_VERSION"
       ;;
   esac
 fi
