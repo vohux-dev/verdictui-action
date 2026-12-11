@@ -36,7 +36,11 @@ inputs:
     required: false
     default: 'check'
   format:
-    description: 'Output format for verdictui check: json, sarif, junit, github, markdown, or agent-brief (requires VerdictUI >= 1.5.0)'
+    description: 'Output format for verdictui check: json, sarif, junit, github, markdown, agent-brief, gitlab, buildkite, or xcode-cloud (requires VerdictUI >= 1.7.0)'
+    required: false
+    default: ''
+  flow-file:
+    description: 'Optional path to a declarative VerdictUI FlowSpec JSON to run via verdictui flow (requires VerdictUI >= 1.6.0)'
     required: false
     default: ''
   filter:
@@ -109,6 +113,9 @@ outputs:
   badge-markdown:
     description: 'Copy-pasteable Markdown shield snippet advertising Verified by VerdictUI'
     value: ${{ steps.verdictui.outputs.badge-markdown }}
+  flow-badge-markdown:
+    description: 'Copy-pasteable Markdown shield snippet for flow_run verification'
+    value: ${{ steps.verdictui.outputs.flow-badge-markdown }}
 
 runs:
   using: 'composite'
@@ -125,6 +132,7 @@ runs:
         INPUT_PROJECT: ${{ inputs.project }}
         INPUT_ARGS: ${{ inputs.args }}
         INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_FLOW_FILE: ${{ inputs.flow-file }}
         INPUT_FILTER: ${{ inputs.filter }}
         INPUT_MATRIX: ${{ inputs.matrix }}
         INPUT_BADGE_FILE: ${{ inputs.badge-file }}
