@@ -500,6 +500,57 @@ exit 0
             summary_md = summary_path.read_text(encoding="utf-8")
             self.assertIn("Add the <b>Verified by VerdictUI</b> badge", summary_md)
 
+    def test_reduced_motion_parity_baseline_diff_and_patch_suggestions_in_summary(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            output_path = tmp / "github_output.txt"
+            summary_path = tmp / "step_summary.md"
+            log_path = tmp / "calls.log"
+            payload = {
+                "status": "fail",
+                "checks": [
+                    {"name": "hero@default-motion", "status": "pass"},
+                    {
+                        "name": "hero@reduced-motion",
+                        "status": "fail",
+                        "baseline": {"matched": False, "status": "drifted"},
+                        "delta": {"added": [], "removed": [], "changed": [{"id": "hero"}]},
+                        "findings": [
+                            {
+                                "rule": "reduced-motion",
+                                "severity": "error",
+                                "nodeID": "hero",
+                                "message": "Animation still active under reduced-motion",
+                                "suggestion": "Disable transform when prefers-reduced-motion: reduce",
+                            }
+                        ],
+                    },
+                ],
+                "patchSuggestions": [
+                    {
+                        "nodeID": "hero",
+                        "rule": "reduced-motion",
+                        "swiftUISnippet": ".animation(reduceMotion ? nil : .default, value: state)",
+                        "webSnippet": "@media (prefers-reduced-motion: reduce) { .hero { animation: none; } }",
+                    }
+                ],
+            }
+            env = self._make_stub_env(tmp, payload, log_path, supports_multi_out=True)
+            env["GITHUB_OUTPUT"] = str(output_path)
+            env["GITHUB_STEP_SUMMARY"] = str(summary_path)
+            env["INPUT_WORKING_DIRECTORY"] = str(tmp)
+            env["INPUT_ARGS"] = "check"
+
+            proc = subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True, check=False)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            summary_md = summary_path.read_text(encoding="utf-8")
+            self.assertIn("#### Reduced-Motion Parity", summary_md)
+            self.assertIn("| `hero` | **PASS** | **FAIL** | Diverged |", summary_md)
+            self.assertIn("#### Baseline & Semantic Diff", summary_md)
+            self.assertIn("| `hero@reduced-motion` | drifted | +0 | -0 | ~1 |", summary_md)
+            self.assertIn("patch[swiftui] (reduced-motion @ hero):", summary_md)
+            self.assertIn("patch[web/css] (reduced-motion @ hero):", summary_md)
+
 
 if __name__ == "__main__":
     unittest.main()

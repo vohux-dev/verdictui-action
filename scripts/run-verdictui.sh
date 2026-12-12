@@ -314,9 +314,63 @@ if isinstance(data, dict):
             sug = str(f.get("suggestion") or "").replace("\n", " ")
             fix_part = f" | fix: {sug}" if sug else ""
             lines.append(f"- [{tgt}] {sev} [{rule}] node=`{node}`: {msg}{fix_part}")
+
+        patch_suggestions = []
+        if isinstance(data.get("patchSuggestions"), list):
+            patch_suggestions.extend(data["patchSuggestions"])
+        if isinstance(targets, list):
+            for item in targets:
+                if isinstance(item, dict) and isinstance(item.get("patchSuggestions"), list):
+                    patch_suggestions.extend(item["patchSuggestions"])
+        for ps in patch_suggestions[:15]:
+            if not isinstance(ps, dict):
+                continue
+            pnode = str(ps.get("nodeID") or ps.get("node_id") or "root")
+            prule = str(ps.get("rule") or "rule")
+            swift_snip = str(ps.get("swiftUISnippet") or "").replace("\n", " ")
+            web_snip = str(ps.get("webSnippet") or "").replace("\n", " ")
+            if swift_snip:
+                lines.append(f"  patch[swiftui] ({prule} @ {pnode}): {swift_snip}")
+            if web_snip:
+                lines.append(f"  patch[web/css] ({prule} @ {pnode}): {web_snip}")
+
         lines.extend([
             "```",
             "</details>",
+            "",
+        ])
+
+    # Reduced-motion parity table (@default-motion vs @reduced-motion)
+    rm_pairs = {}
+    if isinstance(targets, list):
+        for item in targets:
+            if not isinstance(item, dict):
+                continue
+            raw_name = str(item.get("name") or item.get("id") or "")
+            if raw_name.endswith("@default-motion") or raw_name.endswith("@reduced-motion"):
+                base, variant = raw_name.rsplit("@", 1)
+                raw_v = item.get("verdict")
+                v_dict = raw_v if isinstance(raw_v, dict) else {}
+                st = str(
+                    item.get("status")
+                    or (v_dict.get("status") if v_dict else None)
+                    or ("PASS" if item.get("passed") is True else ("FAIL" if item.get("passed") is False else verdict))
+                ).upper()
+                rm_pairs.setdefault(base, {})[variant] = st
+    rm_rows = []
+    for base, variants in sorted(rm_pairs.items()):
+        if "default-motion" in variants or "reduced-motion" in variants:
+            dm = variants.get("default-motion", "—")
+            rm = variants.get("reduced-motion", "—")
+            parity = "Parity" if dm == rm and dm != "—" else ("Diverged" if dm != "—" and rm != "—" else "Partial")
+            rm_rows.append(f"| `{clean_cell(base)}` | **{clean_cell(dm)}** | **{clean_cell(rm)}** | {parity} |")
+    if rm_rows:
+        lines.extend([
+            "#### Reduced-Motion Parity",
+            "",
+            "| Target | Default Motion | Reduced Motion | Parity |",
+            "| :--- | :---: | :---: | :---: |",
+            *rm_rows,
             "",
         ])
 
@@ -325,20 +379,22 @@ if isinstance(data, dict):
         for item in targets:
             if not isinstance(item, dict):
                 continue
-            d = item.get("delta")
-            if isinstance(d, dict):
+            d = item.get("delta") or item.get("baselineDelta")
+            b = item.get("baseline") if isinstance(item.get("baseline"), dict) else {}
+            if isinstance(d, dict) or b:
                 tname = clean_cell(item.get("name") or item.get("id") or "target")
-                add_c = len(d.get("added") or [])
-                rem_c = len(d.get("removed") or [])
-                chg_c = len(d.get("changed") or [])
-                if add_c or rem_c or chg_c:
-                    diff_rows.append(f"| `{tname}` | +{add_c} | -{rem_c} | ~{chg_c} |")
+                add_c = len((d or {}).get("added") or [])
+                rem_c = len((d or {}).get("removed") or [])
+                chg_c = len((d or {}).get("changed") or [])
+                b_status = clean_cell(b.get("status") or ("matched" if b.get("matched") is True else ("drifted" if b.get("matched") is False else "—")))
+                if add_c or rem_c or chg_c or b:
+                    diff_rows.append(f"| `{tname}` | {b_status} | +{add_c} | -{rem_c} | ~{chg_c} |")
     if diff_rows:
         lines.extend([
-            "#### Semantic Diff",
+            "#### Baseline & Semantic Diff",
             "",
-            "| Target | +Added | -Removed | ~Changed |",
-            "| :--- | ---: | ---: | ---: |",
+            "| Target | Baseline | +Added | -Removed | ~Changed |",
+            "| :--- | :--- | ---: | ---: | ---: |",
             *diff_rows,
             "",
         ])
