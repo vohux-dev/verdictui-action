@@ -1,6 +1,6 @@
 name: 'VerdictUI — Deterministic UI Verification'
 author: 'Vohux Inc.'
-description: 'Deterministic SwiftUI, AppKit, iOS/visionOS Simulator & Web UI verification in GitHub Actions — zero pixel flake, cited node IDs'
+description: 'Deterministic SwiftUI, AppKit, Desktop, iOS/visionOS Simulator, Web UI & CLI verification in GitHub Actions — zero pixel flake, cited node IDs'
 
 branding:
   icon: 'check-circle'
@@ -48,7 +48,7 @@ inputs:
     required: false
     default: ''
   matrix:
-    description: 'Expand checks across the deterministic 4-viewport Light/Dark matrix: true/four-viewport, appearance, or full (requires VerdictUI >= 1.4.4)'
+    description: 'Expand checks across the deterministic 4-viewport Light/Dark matrix: true/four-viewport, appearance, full, or reduced-motion (reduced-motion requires VerdictUI >= 1.9.0)'
     required: false
     default: 'false'
   badge-file:
